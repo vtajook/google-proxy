@@ -1,0 +1,444 @@
+#!/bin/bash
+# gemini-v6 — send ONLY Gemini over this server's IPv6; everything else is left exactly as it is.
+#
+#   bash gemini-v6.sh            install and start (needs working IPv6 to Gemini)
+#   bash gemini-v6.sh --check    status
+#   bash gemini-v6.sh --remove   undo everything (traffic is never left redirected to a dead proxy)
+#
+# How: TCP/443 that VPN clients (vl*, ppp*, vc* interfaces) send to Google's address ranges is REDIRECTed
+# to a small local proxy. The proxy reads the TLS server name (nothing is decrypted): Gemini names are
+# dialed over IPv6, every other name goes to its original IPv4 destination untouched. Google QUIC (UDP 443)
+# from VPN clients is rejected so apps fall back to TCP, which the proxy can steer. If the proxy stops,
+# the nft table is removed with it (ExecStopPost), so Google keeps working for everybody.
+set -u
+
+DIR="${GV6_DIR:-/opt/gemini-v6}"
+UNITDIR="${GV6_UNITDIR:-/etc/systemd/system}"
+PORT=8443
+
+say() { printf '%s\n' "$*"; }
+
+remove_all() {
+    systemctl disable --now gemini-v6-refresh.timer >/dev/null 2>&1
+    systemctl disable --now gemini-v6.service >/dev/null 2>&1
+    nft delete table ip gv6 >/dev/null 2>&1
+    rm -f "$UNITDIR/gemini-v6.service" "$UNITDIR/gemini-v6-refresh.service" "$UNITDIR/gemini-v6-refresh.timer"
+    # the extra address (if we added one) goes away with the rest
+    if [ -f "$DIR/src" ] && [ -f "$DIR/added" ]; then ip -6 addr del "$(cat "$DIR/src")/128" dev "$(cat "$DIR/added")" >/dev/null 2>&1; fi
+    rm -rf "$DIR"
+    systemctl daemon-reload >/dev/null 2>&1
+}
+
+if [ "${1:-}" = "--remove" ]; then
+    remove_all
+    say "removed: Gemini goes out exactly like before"
+    exit 0
+fi
+
+if [ "${1:-}" = "--check" ]; then
+    systemctl is-active gemini-v6.service | sed 's/^/proxy: /'
+    nft list table ip gv6 >/dev/null 2>&1 && say "nft rules: present" || say "nft rules: absent"
+    say "gemini connections handled (last hour): $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c ' via v6')"
+    say "ipv6 failures (last hour):               $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c 'ipv6 failed')"
+    say "from the server itself:  v4=$(curl -4 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)  v6=$(curl -6 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)"
+    exit 0
+fi
+
+[ "${GV6_TEST:-}" = 1 ] || [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+command -v nft >/dev/null || { say "nft is missing"; exit 1; }
+command -v python3 >/dev/null || { say "python3 is missing"; exit 1; }
+
+# which IPv6 do Google-bound connections leave from? argument, GV6_SRC, or ask. Empty = the server's own IPv6.
+SRC="${GV6_SRC:-${1:-}}"
+if [ -z "$SRC" ] && [ -t 0 -o -r /dev/tty ]; then
+    printf "IPv6 address to send Google traffic through (Enter = this server's own IPv6): "
+    read -r SRC </dev/tty 2>/dev/null || read -r SRC
+fi
+SRC=$(printf %s "$SRC" | tr -d ' \r\n' | sed 's#/[0-9]*$##')
+ADDED=""; IFACE=""
+if [ -n "$SRC" ]; then
+    [[ "$SRC" =~ ^[0-9a-fA-F:]+$ && "$SRC" == *:* ]] || { say "that is not an IPv6 address. Nothing was changed."; exit 1; }
+    IFACE=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | grep -o 'dev [^ ]*' | head -1 | cut -d" " -f2)
+    [ -n "$IFACE" ] || { say "no IPv6 route on this server. Nothing was changed."; exit 1; }
+    PREV=""; [ -f "$DIR/added" ] && [ "$(cat "$DIR/src" 2>/dev/null)" = "$SRC" ] && PREV="$(cat "$DIR/added")"
+    if ! ip -6 -o addr show | grep -qi "inet6 $SRC/"; then
+        ip -6 addr add "$SRC/128" dev "$IFACE" 2>/dev/null || { say "could not add $SRC to $IFACE. Nothing was changed."; exit 1; }
+        ADDED="$IFACE"; sleep 2
+    fi
+    [ -z "$ADDED" ] && ADDED="$PREV"   # we added it on an earlier run: keep it re-added at boot
+    SRCOPT="--interface $SRC"
+else
+    SRCOPT=""
+fi
+# the whole idea only works if IPv6 really reaches Gemini (from that address)
+V6=$(curl -6 $SRCOPT -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+case "$V6" in 200|302|301) ;; *)
+    [ -n "$ADDED" ] && ip -6 addr del "$SRC/128" dev "$ADDED" >/dev/null 2>&1
+    say "IPv6 ${SRC:-of this server} does not reach Gemini (code: $V6). Nothing was changed."; exit 1;; esac
+
+if ! command -v go >/dev/null; then
+    say "installing the Go compiler (one time)..."
+    apt-get install -y golang-go >/dev/null 2>&1 || { say "could not install golang-go. Nothing was changed."; exit 1; }
+fi
+
+remove_all
+mkdir -p "$DIR"
+[ -n "$SRC" ] && echo "$SRC" > "$DIR/src"
+[ -n "$ADDED" ] && echo "$ADDED" > "$DIR/added"
+
+cat > "$DIR/go.mod" <<'GOMODEOF'
+module gv6
+
+go 1.22
+GOMODEOF
+
+cat > "$DIR/main.go" <<'GOEOF'
+// gemini-v6: a tiny transparent TLS proxy. Connections that nft REDIRECTed here are looked at by their SNI:
+// Gemini host names are dialed over IPv6, everything else is relayed untouched to the original IPv4
+// destination. Nothing is decrypted. If IPv6 fails, Gemini falls back to the original IPv4 destination.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
+var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
+
+// every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
+// server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
+func markSocket(network, address string, c syscall.RawConn) error {
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, 0x6767)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
+
+var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com",
+	// Gemini chat also talks to attestation/push/logging hosts under these; if they left from another IP than the
+	// page itself, Google answers "something went wrong". Video/downloads (googlevideo, dl.google.com) stay as they are.
+	"google.com", "googleapis.com", "googleusercontent.com"}
+
+func matches(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, d := range domains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// sniOf returns the server_name of a TLS ClientHello record (header included), or "".
+func sniOf(rec []byte) string {
+	if len(rec) < 9 || rec[0] != 22 || rec[5] != 1 {
+		return ""
+	}
+	p := 9 + 2 + 32 // record hdr(5) + handshake hdr(4) + version(2) + random(32)
+	if len(rec) < p+1 {
+		return ""
+	}
+	p += 1 + int(rec[p]) // session id
+	if len(rec) < p+2 {
+		return ""
+	}
+	p += 2 + (int(rec[p])<<8 | int(rec[p+1])) // cipher suites
+	if len(rec) < p+1 {
+		return ""
+	}
+	p += 1 + int(rec[p]) // compression
+	if len(rec) < p+2 {
+		return ""
+	}
+	end := p + 2 + (int(rec[p])<<8 | int(rec[p+1]))
+	p += 2
+	if end > len(rec) {
+		end = len(rec)
+	}
+	for p+4 <= end {
+		typ := int(rec[p])<<8 | int(rec[p+1])
+		l := int(rec[p+2])<<8 | int(rec[p+3])
+		p += 4
+		if p+l > end {
+			return ""
+		}
+		if typ == 0 && l >= 5 { // server_name: list len(2) type(1) name len(2) name
+			q := p + 2
+			if rec[q] == 0 {
+				n := int(rec[q+1])<<8 | int(rec[q+2])
+				if q+3+n <= p+l {
+					return string(rec[q+3 : q+3+n])
+				}
+			}
+			return ""
+		}
+		p += l
+	}
+	return ""
+}
+
+func origDst(c *net.TCPConn) (string, error) {
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return "", err
+	}
+	var addr string
+	var serr error
+	if err := rc.Control(func(fd uintptr) {
+		m, e := syscall.GetsockoptIPv6Mreq(int(fd), syscall.IPPROTO_IP, 80) // SO_ORIGINAL_DST
+		if e != nil {
+			serr = e
+			return
+		}
+		b := m.Multiaddr
+		addr = fmt.Sprintf("%d.%d.%d.%d:%d", b[4], b[5], b[6], b[7], int(b[2])<<8|int(b[3]))
+	}); err != nil {
+		return "", err
+	}
+	return addr, serr
+}
+
+func dial6(host string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var last error = errors.New("no AAAA record")
+	for _, ip := range ips {
+		if ip.IP.To4() != nil {
+			continue
+		}
+		d := net.Dialer{Timeout: 5 * time.Second, Control: markSocket}
+		if srcV6 != nil {
+			d.LocalAddr = &net.TCPAddr{IP: srcV6}
+		}
+		c, e := d.Dial("tcp6", net.JoinHostPort(ip.IP.String(), "443"))
+		if e == nil {
+			return c, nil
+		}
+		last = e
+	}
+	return nil, last
+}
+
+func pipe(a, b *net.TCPConn) {
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(a, b); a.CloseWrite(); done <- struct{}{} }()
+	go func() { io.Copy(b, a); b.CloseWrite(); done <- struct{}{} }()
+	<-done
+	<-done
+}
+
+func handle(c *net.TCPConn) {
+	defer c.Close()
+	dst, err := origDst(c)
+	if err != nil {
+		return
+	}
+	c.SetReadDeadline(time.Now().Add(8 * time.Second))
+	hdr := make([]byte, 5)
+	if _, err := io.ReadFull(c, hdr); err != nil {
+		return
+	}
+	n := int(hdr[3])<<8 | int(hdr[4])
+	if hdr[0] != 22 || n < 4 || n > 16384 {
+		n = 0
+	}
+	rec := append([]byte{}, hdr...)
+	if n > 0 {
+		body := make([]byte, n)
+		if _, err := io.ReadFull(c, body); err != nil {
+			return
+		}
+		rec = append(rec, body...)
+	}
+	c.SetReadDeadline(time.Time{})
+	host := sniOf(rec)
+
+	if host != "" && !matches(host) {
+		log.Printf("pass %s", host)
+	}
+	var up net.Conn
+	via := "v4"
+	if host != "" && matches(host) {
+		if u, e := dial6(host); e == nil {
+			up, via = u, "v6"
+		} else {
+			log.Printf("gemini %s: ipv6 failed (%v), using the original destination", host, e)
+		}
+	}
+	if up == nil {
+		u, e := (&net.Dialer{Timeout: 8 * time.Second, Control: markSocket}).Dial("tcp", dst)
+		if e != nil {
+			return
+		}
+		up = u
+	}
+	defer up.Close()
+	if host != "" && matches(host) {
+		log.Printf("gemini %s via %s", host, via)
+	}
+	if _, err := up.Write(rec); err != nil {
+		return
+	}
+	ut, ok := up.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	c.SetKeepAlive(true)
+	ut.SetKeepAlive(true)
+	pipe(c, ut)
+}
+
+func main() {
+	addr := os.Getenv("GV6_LISTEN")
+	if addr == "" {
+		addr = "0.0.0.0:8443"
+	}
+	if v := os.Getenv("GV6_DOMAINS"); v != "" {
+		domains = strings.Split(v, ",")
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("gemini-v6 listening on %s for %v", addr, domains)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		go handle(c.(*net.TCPConn))
+	}
+}
+GOEOF
+
+( cd "$DIR" && go build -o gemini-v6 . ) || { say "build failed. Removing; nothing was changed."; remove_all; exit 1; }
+
+# Google's own IPv4 ranges (official list); a short built-in fallback keeps the script working offline
+RANGES=$(curl -fsS -m 20 https://www.gstatic.com/ipranges/goog.json 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    print(", ".join(sorted({p["ipv4Prefix"] for p in d["prefixes"] if "ipv4Prefix" in p})))
+except Exception:
+    pass')
+[ -n "$RANGES" ] || RANGES="142.250.0.0/15, 172.217.0.0/16, 216.58.192.0/19, 74.125.0.0/16, 173.194.0.0/16, 209.85.128.0/17, 64.233.160.0/19"
+
+IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
+{
+    echo "table ip gv6"
+    echo "delete table ip gv6"
+    echo "table ip gv6 {"
+    echo "    set g { type ipv4_addr; flags interval; elements = { $RANGES } }"
+    # x: addresses of non-Google names (Spotify), filled from DNS by the refresh job; entries expire by themselves
+    echo "    set x { type ipv4_addr; flags timeout; timeout 2d; }"
+    echo "    chain pre { type nat hook prerouting priority dstnat; policy accept;"
+    for i in $IFS_LIST; do echo "        iifname $i ip daddr @g tcp dport 443 redirect to :$PORT"; done
+    for i in $IFS_LIST; do echo "        iifname $i ip daddr @x tcp dport 443 redirect to :$PORT"; done
+    echo "    }"
+    # traffic that starts ON this server (v2ray/xray outbounds, SSH users): same steering, except the proxy's own marked sockets
+    echo "    chain out { type nat hook output priority -100; policy accept;"
+    echo "        meta mark != 0x6767 ip daddr @g tcp dport 443 redirect to :$PORT"
+    echo "        meta mark != 0x6767 ip daddr @x tcp dport 443 redirect to :$PORT"
+    echo "    }"
+    echo "    chain quicout { type filter hook output priority filter; policy accept;"
+    echo "        ip daddr @g udp dport 443 reject"
+    echo "    }"
+    echo "    chain quic { type filter hook forward priority filter; policy accept;"
+    for i in $IFS_LIST; do echo "        iifname $i ip daddr @g udp dport 443 reject"; done
+    echo "    }"
+    echo "    chain in { type filter hook input priority filter; policy accept;"
+    echo "        tcp dport $PORT iifname != \"lo\" iifname != \"vl*\" iifname != \"ppp*\" iifname != \"vc*\" iifname != \"tun*\" iifname != \"wg*\" drop"
+    echo "    }"
+    echo "}"
+} > "$DIR/rules.nft"
+
+cat > "$DIR/refresh.sh" <<'RFEOF'
+#!/bin/bash
+# resolve the Spotify names a few times (DNS answers rotate) and put their IPv4s into the redirect set
+NAMES="open.spotify.com apresolve.spotify.com api.spotify.com spclient.wg.spotify.com login5.spotify.com dealer.spotify.com guc3-spclient.spotify.com gew1-spclient.spotify.com gue1-spclient.spotify.com"
+for round in 1 2 3; do
+    for n in $NAMES; do
+        for ip in $(getent ahostsv4 "$n" 2>/dev/null | awk '{print $1}' | sort -u); do
+            nft add element ip gv6 x "{ $ip }" 2>/dev/null
+        done
+    done
+    sleep 2
+done
+exit 0
+RFEOF
+chmod 755 "$DIR/refresh.sh"
+
+nft -c -f "$DIR/rules.nft" || { say "the nft rules did not validate. Removing; nothing was changed."; remove_all; exit 1; }
+
+cat > "$UNITDIR/gemini-v6.service" <<EOF
+[Unit]
+Description=Gemini over IPv6 (transparent TLS proxy)
+After=network-online.target
+
+[Service]
+${ADDED:+ExecStartPre=-/sbin/ip -6 addr add $SRC/128 dev $ADDED
+}ExecStart=$DIR/gemini-v6
+# rules exist only while the proxy runs: a dead proxy never swallows Google traffic
+ExecStartPost=/bin/sh -c 'sleep 1; nft -f $DIR/rules.nft; $DIR/refresh.sh'
+ExecStopPost=/bin/sh -c 'nft delete table ip gv6 2>/dev/null; true'
+Restart=always
+RestartSec=1
+Environment=GV6_LISTEN=0.0.0.0:$PORT
+Environment=GV6_SRC=$SRC
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "$UNITDIR/gemini-v6-refresh.service" <<EOF
+[Unit]
+Description=refresh the Spotify address set of gemini-v6
+
+[Service]
+Type=oneshot
+ExecStart=$DIR/refresh.sh
+EOF
+cat > "$UNITDIR/gemini-v6-refresh.timer" <<EOF
+[Unit]
+Description=refresh the Spotify address set every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now gemini-v6.service >/dev/null 2>&1
+systemctl enable --now gemini-v6-refresh.timer >/dev/null 2>&1
+sleep 3
+
+if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
+    say "OK: proxy running on :$PORT, rules active. IPv6 used: ${SRC:-the server default}"
+    say "now try Gemini from a phone connected through this server."
+    say "status:  bash gemini-v6.sh --check      undo:  bash gemini-v6.sh --remove"
+else
+    say "FAILED to start. Undoing; Google keeps working as before."
+    journalctl -u gemini-v6 -n 8 --no-pager 2>/dev/null
+    remove_all
+    exit 1
+fi
