@@ -1,4 +1,9 @@
 #!/bin/bash
+# پروکسی گوگل: فقط ترافیک رو به گوگل کاربران VPN را از یک آدرس IPv6 سرور بیرون می‌برد.
+#   نصب:          bash install.sh [آدرس-IPv6]      (بدون آدرس می‌پرسد؛ Enter = IPv6 خود سرور)
+#   وضعیت:        bash install.sh --check
+#   پاک کردن:     bash install.sh --remove
+# توضیح کامل در README.md
 # gemini-v6 — send ONLY Gemini over this server's IPv6; everything else is left exactly as it is.
 #
 #   bash gemini-v6.sh            install and start (needs working IPv6 to Gemini)

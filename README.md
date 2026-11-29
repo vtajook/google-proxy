@@ -1,43 +1,100 @@
-# google-proxy
+# پروکسی گوگل (google-proxy)
 
-Google blocks many datacenter **IPv4** addresses for Gemini, Flow and some other services, while the same
-server's **IPv6** is usually open. This tool sends only Google-bound traffic of your VPN users out over an
-IPv6 address of the server. Everything else is left exactly as it is.
+گوگل خیلی از آی‌پی‌های **IPv4** دیتاسنترها را برای جمینای (Gemini)، فلو (Flow) و چند سرویس دیگر می‌بندد، ولی
+**IPv6** همان سرور معمولاً باز است. این ابزار فقط ترافیکی را که کاربران VPN به سمت گوگل می‌فرستند، از یک آدرس
+IPv6 سرور بیرون می‌برد. بقیه‌ی ترافیک دقیقاً مثل قبل می‌ماند.
 
-Works for traffic that comes in through OpenVPN / L2TP / Cisco (`vl* ppp* vc* tun*`), WireGuard (`wg*`) and
-for traffic that starts on the server itself (v2ray/xray outbounds, SSH users).
+## چه چیزهایی را پوشش می‌دهد
 
-## Install (run as root, Ubuntu/Debian with nft)
+ترافیک کاربرانی که از این راه‌ها وصل می‌شوند:
 
-    bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh)
+- OpenVPN، L2TP و Cisco (اینترفیس‌های `vl*`، `ppp*`، `vc*`، `tun*`)
+- وایرگارد (اینترفیس‌های `wg*`)
+- ترافیکی که از خود سرور شروع می‌شود: خروجی v2ray/xray و کاربران SSH
 
-It asks for the IPv6 address to use (Enter = the server's own IPv6). You can also pass it:
+سرویس‌هایی که به IPv6 می‌فرستد: جمینای، فلو، AI Studio، یوتیوب موزیک، اسپاتیفای، و کل نام‌های
+`google.com` و `googleapis.com` و `googleusercontent.com` (چون چت جمینای فقط به یک آدرس وصل نمی‌شود).
+ویدیو و دانلودها (مثل `googlevideo`) همان‌طور مستقیم و با IPv4 می‌روند.
 
-    bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) 2001:db8::5
-    GV6_SRC=2001:db8::5 bash <(curl -Ls .../install.sh)
+## نصب
 
-An address that is not on the NIC yet is added (and re-added after a reboot). Before anything is changed the
-script checks that Google answers from that address; if not, nothing is touched.
+روی سرور، با کاربر root این دستور را بزن:
 
-    ... install.sh --check     status + recent counters
-    ... install.sh --remove    undo everything
+```
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh)
+```
 
-## How it works
+اسکریپت می‌پرسد: **«IPv6 address to send Google traffic through»**
 
-TCP/443 to Google's ranges (and to a small DNS-refreshed set for Spotify) is redirected by nft to a tiny local
-proxy (`src/main.go`). It reads the TLS server name (nothing is decrypted). Names under `google.com`,
-`googleapis.com`, `googleusercontent.com`, plus Gemini/Flow/YouTube Music/`spotify.com`, are dialed over IPv6 from the chosen
-address; every other name goes to its original IPv4 destination. Google QUIC (UDP 443) is rejected so apps fall
-back to TCP. If the proxy stops, its nft table is removed with it, so nobody loses Google access.
+- فقط Enter بزن تا از IPv6 خود سرور استفاده کند، یا
+- یک آدرس IPv6 بنویس (مثلاً یکی از آدرس‌هایی که از OVH گرفته‌ای).
 
-Limits: this fixes IP-based blocks only. Account-based checks (e.g. Flow's "not available in your country")
-depend on the Google account, not on the server.
+اگر آدرس هنوز روی کارت شبکه نباشد، خودش اضافه‌اش می‌کند و بعد از ریبوت هم دوباره اضافه می‌شود.
+قبل از هر تغییری تست می‌کند که گوگل از آن آدرس جواب می‌دهد. اگر جواب نداد، هیچ چیز تغییر نمی‌کند.
 
----
+بدون سؤال هم می‌شود، با آدرس پشت دستور:
 
-## فارسی
+```
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) 2001:db8::5
+```
 
-گوگل خیلی از آی‌پی‌های IPv4 دیتاسنتر را برای جمینای و فلو می‌بندد، ولی IPv6 همان سرور معمولاً باز است.
-این ابزار فقط ترافیک رو به گوگل کاربران (OpenVPN، L2TP، Cisco، وایرگارد، v2ray، SSH) را از IPv6 سرور خارج
-می‌کند و بقیه‌ی ترافیک دست‌نخورده می‌ماند. نصب: دستور بالا را روی سرور بزن، آدرس IPv6 را بپرس‌شده وارد کن
-(Enter = IPv6 خود سرور). برگشت با `--remove`.
+یا با متغیر:
+
+```
+GV6_SRC=2001:db8::5 bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh)
+```
+
+اگر آدرس را عوض کنی، همان دستور نصب را دوباره بزن. روی نسخه‌ی قبلی بازنویسی می‌کند.
+
+## بررسی وضعیت
+
+```
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) --check
+```
+
+نشان می‌دهد پروکسی روشن است یا نه، قاعده‌ها هستند یا نه، و در یک ساعت گذشته چند اتصال از پروکسی رد شده.
+یادآوری: وقتی نصب باشد، تست‌های `curl` خود سرور هم از پروکسی رد می‌شوند، پس ممکن است `v4=200` ببینی.
+این خرابی نیست.
+
+برای دیدن اینکه چت به کدام میزبان‌ها وصل شده:
+
+```
+journalctl -u gemini-v6 --since '-5min' --no-pager | tail -30
+```
+
+## پاک کردن (برگشت کامل)
+
+```
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) --remove
+```
+
+پروکسی، قاعده‌های nft، سرویس‌ها و آدرس IPv6 اضافه‌شده را برمی‌دارد و ترافیک گوگل مثل قبل از نصب می‌رود.
+
+## چطور کار می‌کند
+
+1. ترافیک TCP/443 به آدرس‌های گوگل (و برای اسپاتیفای یک فهرست کوچک که هر ۵ دقیقه از DNS تازه می‌شود)
+   با nft به یک پروکسی محلی کوچک (`src/main.go`) هدایت می‌شود.
+2. پروکسی فقط نام سایت داخل TLS (SNI) را می‌خواند. چیزی رمزگشایی نمی‌شود.
+3. نام‌های فهرست‌شده از آدرس IPv6 انتخاب‌شده به گوگل وصل می‌شوند. بقیه‌ی نام‌ها به همان مقصد اصلی IPv4 می‌روند.
+4. QUIC گوگل (UDP/443) بسته می‌شود تا اپ‌ها به TCP برگردند، چون فقط TCP را می‌شود هدایت کرد.
+5. اگر پروکسی از کار بیفتد، جدول nft خودش پاک می‌شود. پس هیچ‌کس دسترسی‌اش به گوگل را از دست نمی‌دهد.
+6. اتصال‌هایی که خود پروکسی باز می‌کند علامت می‌خورند تا دوباره به خودش برنگردند.
+
+## نیازها
+
+- اوبونتو یا دبیان، دسترسی root، و `nft`
+- IPv6 که واقعاً به گوگل برسد (اسکریپت خودش چک می‌کند)
+- اگر Go نصب نباشد، یک بار خودش نصبش می‌کند
+
+## محدودیت‌ها
+
+- این ابزار فقط قفل‌هایی را باز می‌کند که بر اساس **آی‌پی** هستند.
+- قفل‌هایی که به **حساب گوگل** وصل‌اند (مثلاً خطای «Flow is not available in your country») با سرور حل نمی‌شوند.
+- اگر گوگل آدرس IPv6 را هم بلاک کرد، باید آدرس IPv6 دیگری بدهی.
+- بخش اسپاتیفای به DNS وابسته است. اگر DNS کاربر آدرسی بدهد که سرور ندیده باشد، آن اتصال با IPv4 می‌رود.
+- تا الان فقط روی OpenVPN تست واقعی شده. وایرگارد، v2ray و SSH هنوز روی سرور واقعی تست نشده‌اند.
+
+## ساختار
+
+- `install.sh`: نصب‌کننده (همان کد پروکسی داخلش هم هست)
+- `src/`: کد پروکسی به زبان Go و تست‌ها
