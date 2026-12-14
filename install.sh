@@ -122,6 +122,13 @@ fi
 
 remove_all
 mkdir -p "$DIR"
+# the proxy port: 8443 unless something else (a panel, an xray inbound) already listens there; GV6_PORT forces one
+if [ -n "${GV6_PORT:-}" ]; then PORT="$GV6_PORT"; else
+    for p in 8443 18443 28443 38443 48443 58443; do
+        ss -ltnH "( sport = :$p )" 2>/dev/null | grep -q . || { PORT=$p; break; }
+    done
+fi
+if ss -ltnH "( sport = :$PORT )" 2>/dev/null | grep -q .; then say "port $PORT is busy; set GV6_PORT to a free port. Nothing was changed."; remove_all; exit 1; fi
 [ -n "$SRC" ] && echo "$SRC" > "$DIR/src"
 [ -n "$ADDED" ] && echo "$ADDED" > "$DIR/added"
 [ -n "$WARP" ] && echo 1 > "$DIR/warp"
