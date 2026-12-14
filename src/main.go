@@ -263,11 +263,15 @@ func handle(c *net.TCPConn) {
 	via := "v4"
 	if host != "" && matches(host) {
 		if socksAddr != "" {
-			ip, _, _ := net.SplitHostPort(dst) // the IPv4 the client itself was going to
+			// first over IPv4 (the address the client itself was going to); if WARP cannot reach that, let WARP
+			// resolve the name and pick the route itself; only if both fail, the original destination
+			ip, _, _ := net.SplitHostPort(dst)
 			if u, e := dialSocks(ip); e == nil {
 				up, via = u, "warp"
+			} else if u, e2 := dialSocks(host); e2 == nil {
+				up, via = u, "warp(name)"
 			} else {
-				log.Printf("gemini %s: warp failed (%v), using the original destination", host, e)
+				log.Printf("gemini %s: warp failed (%v; %v), using the original destination", host, e, e2)
 			}
 		} else if u, e := dial6(host); e == nil {
 			up, via = u, "v6"
