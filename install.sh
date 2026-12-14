@@ -52,6 +52,7 @@ remove_all() {
     systemctl disable --now gemini-v6-refresh.timer >/dev/null 2>&1
     systemctl disable --now gemini-v6.service >/dev/null 2>&1
     nft delete table ip gv6 >/dev/null 2>&1
+    nft delete table ip6 gv6 >/dev/null 2>&1
     rm -f "$UNITDIR/gemini-v6.service" "$UNITDIR/gemini-v6-refresh.service" "$UNITDIR/gemini-v6-refresh.timer"
     # the extra address (if we added one) goes away with the rest
     if [ -f "$DIR/src" ] && [ -f "$DIR/added" ]; then ip -6 addr del "$(cat "$DIR/src")/128" dev "$(cat "$DIR/added")" >/dev/null 2>&1; fi
@@ -444,6 +445,14 @@ try:
 except Exception:
     pass')
 [ -n "$RANGES" ] || RANGES="142.250.0.0/15, 172.217.0.0/16, 216.58.192.0/19, 74.125.0.0/16, 173.194.0.0/16, 209.85.128.0/17, 64.233.160.0/19"
+RANGES6=$(curl -fsS -m 20 https://www.gstatic.com/ipranges/goog.json 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    print(", ".join(sorted({p["ipv6Prefix"] for p in d["prefixes"] if "ipv6Prefix" in p})))
+except Exception:
+    pass')
+[ -n "$RANGES6" ] || RANGES6="2001:4860::/32, 2404:6800::/32, 2607:f8b0::/32, 2800:3f0::/32, 2a00:1450::/32, 2c0f:fb50::/32"
 
 IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
 {
@@ -472,6 +481,24 @@ IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
     echo "        tcp dport $PORT iifname != \"lo\" iifname != \"vl*\" iifname != \"ppp*\" iifname != \"vc*\" iifname != \"tun*\" iifname != \"wg*\" drop"
     echo "    }"
     echo "}"
+    # WARP mode: the IPv6 of this server is blocked by Google too, and the proxy only sees IPv4. Connections that would go
+    # to Google over IPv6 directly (SSH tunnels and xray resolve names themselves and may pick IPv6) are refused, so they
+    # retry over IPv4, which the proxy sends through WARP.
+    if [ -n "$WARP" ]; then
+        echo "table ip6 gv6"
+        echo "delete table ip6 gv6"
+        echo "table ip6 gv6 {"
+        echo "    set g6 { type ipv6_addr; flags interval; elements = { $RANGES6 } }"
+        echo "    chain out { type filter hook output priority filter; policy accept;"
+        echo "        ip6 daddr @g6 tcp dport 443 reject with tcp reset"
+        echo "        ip6 daddr @g6 udp dport 443 reject"
+        echo "    }"
+        echo "    chain fwd { type filter hook forward priority filter; policy accept;"
+        echo "        ip6 daddr @g6 tcp dport 443 reject with tcp reset"
+        echo "        ip6 daddr @g6 udp dport 443 reject"
+        echo "    }"
+        echo "}"
+    fi
 } > "$DIR/rules.nft"
 
 cat > "$DIR/refresh.sh" <<'RFEOF'
@@ -503,7 +530,7 @@ ${ADDED:+ExecStartPre=-/sbin/ip -6 addr add $SRC/128 dev $ADDED
 }ExecStart=$DIR/gemini-v6
 # rules exist only while the proxy runs: a dead proxy never swallows Google traffic
 ExecStartPost=/bin/sh -c 'sleep 1; nft -f $DIR/rules.nft; $DIR/refresh.sh'
-ExecStopPost=/bin/sh -c 'nft delete table ip gv6 2>/dev/null; true'
+ExecStopPost=/bin/sh -c 'nft delete table ip gv6 2>/dev/null; nft delete table ip6 gv6 2>/dev/null; true'
 Restart=always
 RestartSec=1
 Environment=GV6_LISTEN=0.0.0.0:$PORT
