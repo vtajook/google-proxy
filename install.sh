@@ -541,6 +541,10 @@ func main() {
 	if v := os.Getenv("GV6_DOMAINS"); v != "" {
 		domains = strings.Split(v, ",")
 	}
+	// extra names that always go direct on this server (e.g. the ping-test host of a VPN app)
+	if v := os.Getenv("GV6_DIRECT"); v != "" {
+		direct = append(direct, strings.Split(v, ",")...)
+	}
 	raiseFileLimit()
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
