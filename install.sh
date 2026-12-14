@@ -50,10 +50,11 @@ say() { printf '%s\n' "$*"; }
 
 remove_all() {
     systemctl disable --now gemini-v6-refresh.timer >/dev/null 2>&1
+    systemctl disable --now gemini-v6-warpcheck.timer >/dev/null 2>&1
     systemctl disable --now gemini-v6.service >/dev/null 2>&1
     nft delete table ip gv6 >/dev/null 2>&1
     nft delete table ip6 gv6 >/dev/null 2>&1
-    rm -f "$UNITDIR/gemini-v6.service" "$UNITDIR/gemini-v6-refresh.service" "$UNITDIR/gemini-v6-refresh.timer"
+    rm -f "$UNITDIR/gemini-v6.service" "$UNITDIR/gemini-v6-refresh.service" "$UNITDIR/gemini-v6-refresh.timer" "$UNITDIR/gemini-v6-warpcheck.service" "$UNITDIR/gemini-v6-warpcheck.timer"
     # the extra address (if we added one) goes away with the rest
     if [ -f "$DIR/src" ] && [ -f "$DIR/added" ]; then ip -6 addr del "$(cat "$DIR/src")/128" dev "$(cat "$DIR/added")" >/dev/null 2>&1; fi
     rm -rf "$DIR"
@@ -70,7 +71,7 @@ fi
 if [ "${1:-}" = "--check" ]; then
     systemctl is-active gemini-v6.service | sed 's/^/proxy: /'
     nft list table ip gv6 >/dev/null 2>&1 && say "nft rules: present" || say "nft rules: absent"
-    [ -f "$DIR/warp" ] && say "route: Cloudflare WARP" || say "route: IPv6 $(cat "$DIR/src" 2>/dev/null || echo 'of the server')"
+    [ -f "$DIR/warp" ] && say "route: Cloudflare WARP (checked daily; last: $(journalctl -u gemini-v6-warpcheck -n 1 -o cat --no-pager 2>/dev/null))" || say "route: IPv6 $(cat "$DIR/src" 2>/dev/null || echo 'of the server')"
     say "gemini connections handled (last hour): $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c -E ' via (v6|warp)')"
     say "failures (last hour):                    $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c -E '(ipv6|warp) failed')"
     say "from the server itself:  v4=$(curl -4 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)  v6=$(curl -6 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)"
@@ -564,6 +565,52 @@ EOF
 systemctl daemon-reload
 systemctl enable --now gemini-v6.service >/dev/null 2>&1
 systemctl enable --now gemini-v6-refresh.timer >/dev/null 2>&1
+
+# WARP mode: once a day check that Google still accepts the WARP address; if not, re-register WARP for a new one
+if [ -n "$WARP" ]; then
+cat > "$DIR/warpcheck.sh" <<WCEOF
+#!/bin/bash
+w() { warp-cli --accept-tos "\$@"; }
+ok() { case "\$(curl -s -m 20 -x socks5h://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)" in 200|301|302) return 0;; esac; return 1; }
+ss -ltn | grep -q "127.0.0.1:$WARP_PORT " || { w connect >/dev/null 2>&1; sleep 8; }
+if ok; then echo "warp ok: \$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT https://api.ipify.org)"; exit 0; fi
+for try in 1 2 3 4 5; do
+    echo "google refuses the WARP address, getting a new one (try \$try)"
+    w disconnect >/dev/null 2>&1; w registration delete >/dev/null 2>&1; sleep 2
+    w registration new >/dev/null 2>&1 || w register >/dev/null 2>&1
+    w mode proxy >/dev/null 2>&1 || w set-mode proxy >/dev/null 2>&1
+    w proxy port $WARP_PORT >/dev/null 2>&1 || w set-proxy-port $WARP_PORT >/dev/null 2>&1
+    w connect >/dev/null 2>&1; sleep 8
+    if ok; then echo "warp ok with new address: \$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT https://api.ipify.org)"; exit 0; fi
+done
+echo "WARP still refused by Google after 5 new addresses"
+exit 1
+WCEOF
+chmod 755 "$DIR/warpcheck.sh"
+cat > "$UNITDIR/gemini-v6-warpcheck.service" <<EOF
+[Unit]
+Description=check once a day that Google accepts the WARP address of gemini-v6
+After=warp-svc.service
+
+[Service]
+Type=oneshot
+ExecStart=$DIR/warpcheck.sh
+EOF
+cat > "$UNITDIR/gemini-v6-warpcheck.timer" <<EOF
+[Unit]
+Description=daily WARP address check for gemini-v6
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=24h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now gemini-v6-warpcheck.timer >/dev/null 2>&1
+fi
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
