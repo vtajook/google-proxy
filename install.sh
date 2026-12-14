@@ -349,11 +349,16 @@ func dialSocks(host string) (net.Conn, error) {
 	return c, nil
 }
 
+// pipe relays both ways. Once one side has finished, the other gets at most 30s more, so half-closed or dead
+// connections never pile up (with thousands of users they would exhaust the open-file limit).
 func pipe(a, b *net.TCPConn) {
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(a, b); a.CloseWrite(); done <- struct{}{} }()
 	go func() { io.Copy(b, a); b.CloseWrite(); done <- struct{}{} }()
 	<-done
+	t := time.Now().Add(30 * time.Second)
+	a.SetDeadline(t)
+	b.SetDeadline(t)
 	<-done
 }
 
@@ -424,6 +429,15 @@ func handle(c *net.TCPConn) {
 	pipe(c, ut)
 }
 
+// old Go releases (Ubuntu 22.04 ships 1.18) keep the soft open-file limit at 1024; take the hard limit
+func raiseFileLimit() {
+	var r syscall.Rlimit
+	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r) == nil && r.Cur < r.Max {
+		r.Cur = r.Max
+		syscall.Setrlimit(syscall.RLIMIT_NOFILE, &r)
+	}
+}
+
 func main() {
 	addr := os.Getenv("GV6_LISTEN")
 	if addr == "" {
@@ -432,6 +446,7 @@ func main() {
 	if v := os.Getenv("GV6_DOMAINS"); v != "" {
 		domains = strings.Split(v, ",")
 	}
+	raiseFileLimit()
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal(err)
@@ -546,6 +561,7 @@ ${ADDED:+ExecStartPre=-/sbin/ip -6 addr add $SRC/128 dev $ADDED
 ExecStartPost=/bin/sh -c 'sleep 1; nft -f $DIR/rules.nft; $DIR/refresh.sh'
 ExecStopPost=/bin/sh -c 'nft delete table ip gv6 2>/dev/null; nft delete table ip6 gv6 2>/dev/null; true'
 Restart=always
+LimitNOFILE=1048576
 RestartSec=1
 Environment=GV6_LISTEN=0.0.0.0:$PORT
 Environment=GV6_SRC=$SRC
