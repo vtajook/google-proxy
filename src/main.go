@@ -158,7 +158,9 @@ func dial6(host string) (net.Conn, error) {
 	return nil, last
 }
 
-// dialSocks opens host:443 through the SOCKS5 proxy at socksAddr; the name is resolved on the proxy side.
+// dialSocks opens host:443 through the SOCKS5 proxy at socksAddr. An IPv4 address is passed as such, so WARP
+// leaves over IPv4: when given a name, WARP resolves it itself and usually leaves over IPv6, and Google places many
+// WARP IPv6 addresses in countries where Gemini is "not supported".
 func dialSocks(host string) (net.Conn, error) {
 	if len(host) > 255 {
 		return nil, errors.New("name too long")
@@ -180,7 +182,12 @@ func dialSocks(host string) (net.Conn, error) {
 	if b[0] != 5 || b[1] != 0 {
 		return fail(errors.New("socks: no-auth refused"))
 	}
-	req := append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+	var req []byte
+	if ip := net.ParseIP(host).To4(); ip != nil {
+		req = append([]byte{5, 1, 0, 1}, ip...)
+	} else {
+		req = append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+	}
 	req = append(req, 1, 187) // port 443
 	if _, err := c.Write(req); err != nil {
 		return fail(err)
@@ -256,7 +263,8 @@ func handle(c *net.TCPConn) {
 	via := "v4"
 	if host != "" && matches(host) {
 		if socksAddr != "" {
-			if u, e := dialSocks(host); e == nil {
+			ip, _, _ := net.SplitHostPort(dst) // the IPv4 the client itself was going to
+			if u, e := dialSocks(ip); e == nil {
 				up, via = u, "warp"
 			} else {
 				log.Printf("gemini %s: warp failed (%v), using the original destination", host, e)

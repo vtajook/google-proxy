@@ -54,6 +54,40 @@ func TestMatches(t *testing.T) {
 	}
 }
 
+// SOCKS5 with an IPv4 target sends ATYP 1 and the 4 address bytes
+func TestDialSocksIPv4(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 3)
+		io.ReadFull(c, b)
+		c.Write([]byte{5, 0})
+		r := make([]byte, 10)
+		io.ReadFull(c, r)
+		if r[3] != 1 || r[4] != 142 || r[5] != 250 || r[6] != 1 || r[7] != 2 || r[8] != 1 || r[9] != 187 {
+			c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		c.Write([]byte{5, 0, 0, 1, 1, 2, 3, 4, 0, 80})
+		io.Copy(c, c)
+	}()
+	socksAddr = l.Addr().String()
+	defer func() { socksAddr = "" }()
+	c, err := dialSocks("142.250.1.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+}
+
 // a minimal SOCKS5 server: checks the request names host:443, then echoes
 func TestDialSocks(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")

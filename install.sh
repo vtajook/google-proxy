@@ -94,7 +94,7 @@ ADDED=""; IFACE=""; WARP=""; SRCOPT=""
 if [ "$(printf %s "$SRC" | tr A-Z a-z)" = "warp" ]; then
     WARP=1; SRC=""
     setup_warp || { say "could not start Cloudflare WARP. Nothing was changed."; exit 1; }
-    V=$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+    V=$(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
     case "$V" in 200|302|301) ;; *) say "WARP does not reach Gemini (code: $V). Nothing was changed."; exit 1;; esac
 elif [ -n "$SRC" ]; then
     [[ "$SRC" =~ ^[0-9a-fA-F:]+$ && "$SRC" == *:* ]] || { say "that is not an IPv6 address. Nothing was changed."; exit 1; }
@@ -301,7 +301,9 @@ func dial6(host string) (net.Conn, error) {
 	return nil, last
 }
 
-// dialSocks opens host:443 through the SOCKS5 proxy at socksAddr; the name is resolved on the proxy side.
+// dialSocks opens host:443 through the SOCKS5 proxy at socksAddr. An IPv4 address is passed as such, so WARP
+// leaves over IPv4: when given a name, WARP resolves it itself and usually leaves over IPv6, and Google places many
+// WARP IPv6 addresses in countries where Gemini is "not supported".
 func dialSocks(host string) (net.Conn, error) {
 	if len(host) > 255 {
 		return nil, errors.New("name too long")
@@ -323,7 +325,12 @@ func dialSocks(host string) (net.Conn, error) {
 	if b[0] != 5 || b[1] != 0 {
 		return fail(errors.New("socks: no-auth refused"))
 	}
-	req := append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+	var req []byte
+	if ip := net.ParseIP(host).To4(); ip != nil {
+		req = append([]byte{5, 1, 0, 1}, ip...)
+	} else {
+		req = append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+	}
 	req = append(req, 1, 187) // port 443
 	if _, err := c.Write(req); err != nil {
 		return fail(err)
@@ -399,7 +406,8 @@ func handle(c *net.TCPConn) {
 	via := "v4"
 	if host != "" && matches(host) {
 		if socksAddr != "" {
-			if u, e := dialSocks(host); e == nil {
+			ip, _, _ := net.SplitHostPort(dst) // the IPv4 the client itself was going to
+			if u, e := dialSocks(ip); e == nil {
 				up, via = u, "warp"
 			} else {
 				log.Printf("gemini %s: warp failed (%v), using the original destination", host, e)
@@ -630,9 +638,14 @@ fi
 cat > "$DIR/warpcheck.sh" <<WCEOF
 #!/bin/bash
 w() { warp-cli --accept-tos "\$@"; }
-ok() { case "\$(curl -s -m 20 -x socks5h://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)" in 200|301|302) return 0;; esac; return 1; }
+ok() {
+    P=\$(curl -4 -sL -m 25 -x socks5://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\\n%{http_code}' https://gemini.google.com/?hl=en)
+    case "\$(printf %s "\$P" | tail -n1)" in 200) ;; *) return 1;; esac
+    printf %s "\$P" | LC_ALL=C grep -a -qi "supported in your country" && return 1
+    return 0
+}
 ss -ltn | grep -q "127.0.0.1:$WARP_PORT " || { w connect >/dev/null 2>&1; sleep 8; }
-if ok; then echo "warp ok: \$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT https://api.ipify.org)"; exit 0; fi
+if ok; then echo "warp ok: \$(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)"; exit 0; fi
 for try in 1 2 3 4 5; do
     echo "google refuses the WARP address, getting a new one (try \$try)"
     w disconnect >/dev/null 2>&1; w registration delete >/dev/null 2>&1; sleep 2
@@ -640,7 +653,7 @@ for try in 1 2 3 4 5; do
     w mode proxy >/dev/null 2>&1 || w set-mode proxy >/dev/null 2>&1
     w proxy port $WARP_PORT >/dev/null 2>&1 || w set-proxy-port $WARP_PORT >/dev/null 2>&1
     w connect >/dev/null 2>&1; sleep 8
-    if ok; then echo "warp ok with new address: \$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT https://api.ipify.org)"; exit 0; fi
+    if ok; then echo "warp ok with new address: \$(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)"; exit 0; fi
 done
 echo "WARP still refused by Google after 5 new addresses"
 exit 1
