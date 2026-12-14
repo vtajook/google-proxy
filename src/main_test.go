@@ -132,3 +132,14 @@ func TestDialSocks(t *testing.T) {
 		t.Fatal("not a TCPConn")
 	}
 }
+
+func TestFronts(t *testing.T) {
+	fronts = nil
+	rememberFront("spotify.com", "1.1.1.1")
+	rememberFront("www.google.com", "142.251.150.119")
+	rememberFront("gemini.google.com", "142.251.150.2")
+	rememberFront("gemini.google.com", "142.251.150.2")
+	if g := goodFronts(); len(g) != 2 || g[0] != "142.251.150.2" {
+		t.Fatalf("fronts %v", g)
+	}
+}

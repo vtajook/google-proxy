@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -177,12 +178,58 @@ func dialWarp4(host, dst string) (net.Conn, error) {
 		for try := 0; try < 2; try++ {
 			c, err := dialSocks(ip)
 			if err == nil {
+				rememberFront(host, ip)
 				return c, nil
 			}
 			last = fmt.Errorf("%s: %v", ip, err)
 		}
 	}
+	// Google's front ends answer every Google name on every address, and WARP cannot reach some address blocks at
+	// all: try front-end addresses that already worked through WARP.
+	if isGoogleFront(host) {
+		for _, ip := range goodFronts() {
+			if c, err := dialSocks(ip); err == nil {
+				return c, nil
+			}
+		}
+	}
 	return nil, last
+}
+
+var (
+	frontMu sync.Mutex
+	fronts  []string // IPv4 front-end addresses that worked through WARP, newest first
+)
+
+func isGoogleFront(host string) bool {
+	return under(strings.ToLower(host), []string{"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com", "labs.google", "ai.google.dev"})
+}
+
+func rememberFront(host, ip string) {
+	if !isGoogleFront(host) {
+		return
+	}
+	frontMu.Lock()
+	defer frontMu.Unlock()
+	for _, f := range fronts {
+		if f == ip {
+			return
+		}
+	}
+	fronts = append([]string{ip}, fronts...)
+	if len(fronts) > 8 {
+		fronts = fronts[:8]
+	}
+}
+
+func goodFronts() []string {
+	frontMu.Lock()
+	defer frontMu.Unlock()
+	n := len(fronts)
+	if n > 3 {
+		n = 3
+	}
+	return append([]string{}, fronts[:n]...)
 }
 
 // dialSocks opens host:443 through the SOCKS5 proxy at socksAddr. An IPv4 address is passed as such, so WARP
