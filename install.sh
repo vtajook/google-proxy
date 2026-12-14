@@ -493,7 +493,7 @@ IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
         echo "        ip6 daddr @g6 tcp dport 443 reject with tcp reset"
         echo "        ip6 daddr @g6 udp dport 443 reject"
         echo "    }"
-        echo "    chain fwd { type filter hook forward priority filter; policy accept;"
+        echo "    chain fwd6 { type filter hook forward priority filter; policy accept;"
         echo "        ip6 daddr @g6 tcp dport 443 reject with tcp reset"
         echo "        ip6 daddr @g6 udp dport 443 reject"
         echo "    }"
@@ -517,7 +517,7 @@ exit 0
 RFEOF
 chmod 755 "$DIR/refresh.sh"
 
-nft -c -f "$DIR/rules.nft" || { say "the nft rules did not validate. Removing; nothing was changed."; remove_all; exit 1; }
+nft -c -f "$DIR/rules.nft" || { say "the nft rules did not validate. Everything was removed; Google goes out directly as before."; remove_all; exit 1; }
 
 cat > "$UNITDIR/gemini-v6.service" <<EOF
 [Unit]
