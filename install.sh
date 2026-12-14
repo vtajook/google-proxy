@@ -94,7 +94,12 @@ ADDED=""; IFACE=""; WARP=""; SRCOPT=""
 if [ "$(printf %s "$SRC" | tr A-Z a-z)" = "warp" ]; then
     WARP=1; SRC=""
     setup_warp || { say "could not start Cloudflare WARP. Nothing was changed."; exit 1; }
-    V=$(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+    # WARP now and then drops a single connect: up to 4 tries before giving up
+    for t in 1 2 3 4; do
+        V=$(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+        case "$V" in 200|302|301) break;; esac
+        sleep 2
+    done
     case "$V" in 200|302|301) ;; *) say "WARP does not reach Gemini (code: $V). Nothing was changed."; exit 1;; esac
 elif [ -n "$SRC" ]; then
     [[ "$SRC" =~ ^[0-9a-fA-F:]+$ && "$SRC" == *:* ]] || { say "that is not an IPv6 address. Nothing was changed."; exit 1; }
@@ -669,7 +674,8 @@ fi
 cat > "$DIR/warpcheck.sh" <<WCEOF
 #!/bin/bash
 w() { warp-cli --accept-tos "\$@"; }
-ok() {
+ok() { for t in 1 2 3; do ok1 && return 0; sleep 3; done; return 1; }
+ok1() {
     P=\$(curl -4 -sL -m 25 -x socks5://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\\n%{http_code}' https://gemini.google.com/?hl=en)
     case "\$(printf %s "\$P" | tail -n1)" in 200) ;; *) return 1;; esac
     printf %s "\$P" | LC_ALL=C grep -a -qi "supported in your country" && return 1
