@@ -63,6 +63,7 @@ remove_all() {
 
 if [ "${1:-}" = "--remove" ]; then
     [ -f "$DIR/warp" ] && command -v warp-cli >/dev/null && wcli disconnect >/dev/null 2>&1
+    rm -f /etc/systemd/system/warp-svc.service.d/gv6-limits.conf
     remove_all
     say "removed: Gemini goes out exactly like before"
     exit 0
@@ -597,6 +598,13 @@ systemctl enable --now gemini-v6-refresh.timer >/dev/null 2>&1
 
 # WARP mode: once a day check that Google still accepts the WARP address; if not, re-register WARP for a new one
 if [ -n "$WARP" ]; then
+# many users at once: WARP keeps one socket per relayed connection, so lift its open-file limit too
+mkdir -p /etc/systemd/system/warp-svc.service.d
+LIM=/etc/systemd/system/warp-svc.service.d/gv6-limits.conf
+if [ "$(cat "$LIM" 2>/dev/null)" != "$(printf '[Service]\nLimitNOFILE=1048576')" ]; then
+    printf '[Service]\nLimitNOFILE=1048576\n' > "$LIM"
+    systemctl daemon-reload; systemctl restart warp-svc; sleep 4; wcli connect >/dev/null 2>&1; sleep 4
+fi
 cat > "$DIR/warpcheck.sh" <<WCEOF
 #!/bin/bash
 w() { warp-cli --accept-tos "\$@"; }
