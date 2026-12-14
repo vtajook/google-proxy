@@ -46,9 +46,11 @@ var domains = []string{
 	"spotify.com", "spotifycdn.com",
 	"google.com", "googleapis.com", "googleusercontent.com", "gstatic.com"}
 
-// always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads
+// always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads.
+// NOT www.google.com: Gemini's sign-in and "unusual traffic" checks run there, and when it leaves from another
+// address than gemini.google.com Google shows the /sorry page ("IP: A != B").
 var direct = []string{
-	"www.google.com", "www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
+	"www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
 	"play.googleapis.com", "dl.google.com", "android.clients.google.com"}
 
 func under(host string, list []string) bool {
