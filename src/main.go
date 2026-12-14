@@ -34,7 +34,9 @@ func markSocket(network, address string, c syscall.RawConn) error {
 var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com",
 	// Gemini chat also talks to attestation/push/logging hosts under these; if they left from another IP than the
 	// page itself, Google answers "something went wrong". Video/downloads (googlevideo, dl.google.com) stay as they are.
-	"google.com", "googleapis.com", "googleusercontent.com"}
+	"google.com", "googleapis.com", "googleusercontent.com",
+	// the page scripts, fonts, ads and analytics Gemini loads also come from these; keep them on the same IPv6
+	"gstatic.com", "google", "googletagmanager.com", "google-analytics.com", "doubleclick.net", "gvt1.com", "gvt2.com", "ggpht.com", "recaptcha.net"}
 
 func matches(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))

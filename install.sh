@@ -6,9 +6,9 @@
 # توضیح کامل در README.md
 # gemini-v6 — send ONLY Gemini over this server's IPv6; everything else is left exactly as it is.
 #
-#   bash gemini-v6.sh            install and start (needs working IPv6 to Gemini)
-#   bash gemini-v6.sh --check    status
-#   bash gemini-v6.sh --remove   undo everything (traffic is never left redirected to a dead proxy)
+#   bash install.sh              install and start (needs working IPv6 to Gemini)
+#   bash install.sh --check      status
+#   bash install.sh --remove     undo everything (traffic is never left redirected to a dead proxy)
 #
 # How: TCP/443 that VPN clients (vl*, ppp*, vc* interfaces) send to Google's address ranges is REDIRECTed
 # to a small local proxy. The proxy reads the TLS server name (nothing is decrypted): Gemini names are
@@ -134,7 +134,9 @@ func markSocket(network, address string, c syscall.RawConn) error {
 var domains = []string{"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev", "flow.google.com", "labs.google", "aisandbox-pa.googleapis.com", "music.youtube.com", "youtubei.googleapis.com", "spotify.com",
 	// Gemini chat also talks to attestation/push/logging hosts under these; if they left from another IP than the
 	// page itself, Google answers "something went wrong". Video/downloads (googlevideo, dl.google.com) stay as they are.
-	"google.com", "googleapis.com", "googleusercontent.com"}
+	"google.com", "googleapis.com", "googleusercontent.com",
+	// the page scripts, fonts, ads and analytics Gemini loads also come from these; keep them on the same IPv6
+	"gstatic.com", "google", "googletagmanager.com", "google-analytics.com", "doubleclick.net", "gvt1.com", "gvt2.com", "ggpht.com", "recaptcha.net"}
 
 func matches(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
@@ -440,7 +442,9 @@ sleep 3
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
     say "OK: proxy running on :$PORT, rules active. IPv6 used: ${SRC:-the server default}"
     say "now try Gemini from a phone connected through this server."
-    say "status:  bash gemini-v6.sh --check      undo:  bash gemini-v6.sh --remove"
+    U=https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh
+    say "status:  bash <(curl -Ls $U) --check"
+    say "undo:    bash <(curl -Ls $U) --remove"
 else
     say "FAILED to start. Undoing; Google keeps working as before."
     journalctl -u gemini-v6 -n 8 --no-pager 2>/dev/null
