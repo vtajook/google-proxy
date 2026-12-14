@@ -19,6 +19,10 @@ import (
 // srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
 var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
 
+// socksAddr: when set (Cloudflare WARP in proxy mode, e.g. 127.0.0.1:40000), Google names go out through
+// this SOCKS5 proxy instead of IPv6. Used when Google blocks both the IPv4 and the IPv6 of the server.
+var socksAddr = os.Getenv("GV6_SOCKS")
+
 // every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
 // server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
 func markSocket(network, address string, c syscall.RawConn) error {
@@ -142,6 +146,61 @@ func dial6(host string) (net.Conn, error) {
 	return nil, last
 }
 
+// dialSocks opens host:443 through the SOCKS5 proxy at socksAddr; the name is resolved on the proxy side.
+func dialSocks(host string) (net.Conn, error) {
+	if len(host) > 255 {
+		return nil, errors.New("name too long")
+	}
+	d := net.Dialer{Timeout: 5 * time.Second, Control: markSocket}
+	c, err := d.Dial("tcp", socksAddr)
+	if err != nil {
+		return nil, err
+	}
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	fail := func(e error) (net.Conn, error) { c.Close(); return nil, e }
+	if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+		return fail(err)
+	}
+	b := make([]byte, 4)
+	if _, err := io.ReadFull(c, b[:2]); err != nil {
+		return fail(err)
+	}
+	if b[0] != 5 || b[1] != 0 {
+		return fail(errors.New("socks: no-auth refused"))
+	}
+	req := append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+	req = append(req, 1, 187) // port 443
+	if _, err := c.Write(req); err != nil {
+		return fail(err)
+	}
+	if _, err := io.ReadFull(c, b); err != nil {
+		return fail(err)
+	}
+	if b[1] != 0 {
+		return fail(fmt.Errorf("socks: connect failed (code %d)", b[1]))
+	}
+	skip := 0
+	switch b[3] {
+	case 1:
+		skip = 4 + 2
+	case 4:
+		skip = 16 + 2
+	case 3:
+		l := make([]byte, 1)
+		if _, err := io.ReadFull(c, l); err != nil {
+			return fail(err)
+		}
+		skip = int(l[0]) + 2
+	default:
+		return fail(errors.New("socks: bad reply"))
+	}
+	if _, err := io.ReadFull(c, make([]byte, skip)); err != nil {
+		return fail(err)
+	}
+	c.SetDeadline(time.Time{})
+	return c, nil
+}
+
 func pipe(a, b *net.TCPConn) {
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(a, b); a.CloseWrite(); done <- struct{}{} }()
@@ -182,7 +241,13 @@ func handle(c *net.TCPConn) {
 	var up net.Conn
 	via := "v4"
 	if host != "" && matches(host) {
-		if u, e := dial6(host); e == nil {
+		if socksAddr != "" {
+			if u, e := dialSocks(host); e == nil {
+				up, via = u, "warp"
+			} else {
+				log.Printf("gemini %s: warp failed (%v), using the original destination", host, e)
+			}
+		} else if u, e := dial6(host); e == nil {
 			up, via = u, "v6"
 		} else {
 			log.Printf("gemini %s: ipv6 failed (%v), using the original destination", host, e)

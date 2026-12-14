@@ -1,6 +1,6 @@
 #!/bin/bash
 # پروکسی گوگل: فقط ترافیک رو به گوگل کاربران VPN را از یک آدرس IPv6 سرور بیرون می‌برد.
-#   نصب:          bash install.sh [آدرس-IPv6]      (بدون آدرس می‌پرسد؛ Enter = IPv6 خود سرور)
+#   نصب:          bash install.sh [آدرس-IPv6 | warp]   (بدون آدرس می‌پرسد؛ Enter = IPv6 خود سرور، warp = کلادفلر WARP)
 #   وضعیت:        bash install.sh --check
 #   پاک کردن:     bash install.sh --remove
 # توضیح کامل در README.md
@@ -20,6 +20,31 @@ set -u
 DIR="${GV6_DIR:-/opt/gemini-v6}"
 UNITDIR="${GV6_UNITDIR:-/etc/systemd/system}"
 PORT=8443
+WARP_PORT=40000
+
+wcli() { warp-cli --accept-tos "$@"; }
+
+# Cloudflare WARP in proxy mode (SOCKS5 on 127.0.0.1:$WARP_PORT). Only the proxy uses it; routing of the server is untouched.
+setup_warp() {
+    if ! command -v warp-cli >/dev/null; then
+        say "installing Cloudflare WARP (one time)..."
+        command -v gpg >/dev/null || apt-get install -y gpg >/dev/null 2>&1
+        . /etc/os-release
+        curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg 2>/dev/null &&
+        echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/cloudflare-client.list &&
+        apt-get update >/dev/null 2>&1 && apt-get install -y cloudflare-warp >/dev/null 2>&1 || return 1
+    fi
+    systemctl enable --now warp-svc >/dev/null 2>&1; sleep 3
+    wcli registration show >/dev/null 2>&1 || wcli registration new >/dev/null 2>&1 || wcli register >/dev/null 2>&1
+    wcli mode proxy >/dev/null 2>&1 || wcli set-mode proxy >/dev/null 2>&1
+    wcli proxy port $WARP_PORT >/dev/null 2>&1 || wcli set-proxy-port $WARP_PORT >/dev/null 2>&1
+    wcli connect >/dev/null 2>&1
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        ss -ltn | grep -q "127.0.0.1:$WARP_PORT " && return 0
+        sleep 2
+    done
+    return 1
+}
 
 say() { printf '%s\n' "$*"; }
 
@@ -35,6 +60,7 @@ remove_all() {
 }
 
 if [ "${1:-}" = "--remove" ]; then
+    [ -f "$DIR/warp" ] && command -v warp-cli >/dev/null && wcli disconnect >/dev/null 2>&1
     remove_all
     say "removed: Gemini goes out exactly like before"
     exit 0
@@ -43,8 +69,9 @@ fi
 if [ "${1:-}" = "--check" ]; then
     systemctl is-active gemini-v6.service | sed 's/^/proxy: /'
     nft list table ip gv6 >/dev/null 2>&1 && say "nft rules: present" || say "nft rules: absent"
-    say "gemini connections handled (last hour): $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c ' via v6')"
-    say "ipv6 failures (last hour):               $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c 'ipv6 failed')"
+    [ -f "$DIR/warp" ] && say "route: Cloudflare WARP" || say "route: IPv6 $(cat "$DIR/src" 2>/dev/null || echo 'of the server')"
+    say "gemini connections handled (last hour): $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c -E ' via (v6|warp)')"
+    say "failures (last hour):                    $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c -E '(ipv6|warp) failed')"
     say "from the server itself:  v4=$(curl -4 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)  v6=$(curl -6 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)"
     exit 0
 fi
@@ -56,12 +83,17 @@ command -v python3 >/dev/null || { say "python3 is missing"; exit 1; }
 # which IPv6 do Google-bound connections leave from? argument, GV6_SRC, or ask. Empty = the server's own IPv6.
 SRC="${GV6_SRC:-${1:-}}"
 if [ -z "$SRC" ] && [ -t 0 -o -r /dev/tty ]; then
-    printf "IPv6 address to send Google traffic through (Enter = this server's own IPv6): "
+    printf "IPv6 address to send Google traffic through (Enter = this server's own IPv6, warp = Cloudflare WARP): "
     read -r SRC </dev/tty 2>/dev/null || read -r SRC
 fi
 SRC=$(printf %s "$SRC" | tr -d ' \r\n' | sed 's#/[0-9]*$##')
-ADDED=""; IFACE=""
-if [ -n "$SRC" ]; then
+ADDED=""; IFACE=""; WARP=""; SRCOPT=""
+if [ "$(printf %s "$SRC" | tr A-Z a-z)" = "warp" ]; then
+    WARP=1; SRC=""
+    setup_warp || { say "could not start Cloudflare WARP. Nothing was changed."; exit 1; }
+    V=$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+    case "$V" in 200|302|301) ;; *) say "WARP does not reach Gemini (code: $V). Nothing was changed."; exit 1;; esac
+elif [ -n "$SRC" ]; then
     [[ "$SRC" =~ ^[0-9a-fA-F:]+$ && "$SRC" == *:* ]] || { say "that is not an IPv6 address. Nothing was changed."; exit 1; }
     IFACE=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | grep -o 'dev [^ ]*' | head -1 | cut -d" " -f2)
     [ -n "$IFACE" ] || { say "no IPv6 route on this server. Nothing was changed."; exit 1; }
@@ -72,14 +104,14 @@ if [ -n "$SRC" ]; then
     fi
     [ -z "$ADDED" ] && ADDED="$PREV"   # we added it on an earlier run: keep it re-added at boot
     SRCOPT="--interface $SRC"
-else
-    SRCOPT=""
 fi
 # the whole idea only works if IPv6 really reaches Gemini (from that address)
+if [ -z "$WARP" ]; then
 V6=$(curl -6 $SRCOPT -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
 case "$V6" in 200|302|301) ;; *)
     [ -n "$ADDED" ] && ip -6 addr del "$SRC/128" dev "$ADDED" >/dev/null 2>&1
     say "IPv6 ${SRC:-of this server} does not reach Gemini (code: $V6). Nothing was changed."; exit 1;; esac
+fi
 
 if ! command -v go >/dev/null; then
     say "installing the Go compiler (one time)..."
@@ -90,6 +122,7 @@ remove_all
 mkdir -p "$DIR"
 [ -n "$SRC" ] && echo "$SRC" > "$DIR/src"
 [ -n "$ADDED" ] && echo "$ADDED" > "$DIR/added"
+[ -n "$WARP" ] && echo 1 > "$DIR/warp"
 
 cat > "$DIR/go.mod" <<'GOMODEOF'
 module gv6
@@ -118,6 +151,10 @@ import (
 
 // srcV6: the IPv6 address Google-bound connections leave from (empty = the server's default)
 var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
+
+// socksAddr: when set (Cloudflare WARP in proxy mode, e.g. 127.0.0.1:40000), Google names go out through
+// this SOCKS5 proxy instead of IPv6. Used when Google blocks both the IPv4 and the IPv6 of the server.
+var socksAddr = os.Getenv("GV6_SOCKS")
 
 // every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
 // server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
@@ -242,6 +279,61 @@ func dial6(host string) (net.Conn, error) {
 	return nil, last
 }
 
+// dialSocks opens host:443 through the SOCKS5 proxy at socksAddr; the name is resolved on the proxy side.
+func dialSocks(host string) (net.Conn, error) {
+	if len(host) > 255 {
+		return nil, errors.New("name too long")
+	}
+	d := net.Dialer{Timeout: 5 * time.Second, Control: markSocket}
+	c, err := d.Dial("tcp", socksAddr)
+	if err != nil {
+		return nil, err
+	}
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	fail := func(e error) (net.Conn, error) { c.Close(); return nil, e }
+	if _, err := c.Write([]byte{5, 1, 0}); err != nil {
+		return fail(err)
+	}
+	b := make([]byte, 4)
+	if _, err := io.ReadFull(c, b[:2]); err != nil {
+		return fail(err)
+	}
+	if b[0] != 5 || b[1] != 0 {
+		return fail(errors.New("socks: no-auth refused"))
+	}
+	req := append([]byte{5, 1, 0, 3, byte(len(host))}, host...)
+	req = append(req, 1, 187) // port 443
+	if _, err := c.Write(req); err != nil {
+		return fail(err)
+	}
+	if _, err := io.ReadFull(c, b); err != nil {
+		return fail(err)
+	}
+	if b[1] != 0 {
+		return fail(fmt.Errorf("socks: connect failed (code %d)", b[1]))
+	}
+	skip := 0
+	switch b[3] {
+	case 1:
+		skip = 4 + 2
+	case 4:
+		skip = 16 + 2
+	case 3:
+		l := make([]byte, 1)
+		if _, err := io.ReadFull(c, l); err != nil {
+			return fail(err)
+		}
+		skip = int(l[0]) + 2
+	default:
+		return fail(errors.New("socks: bad reply"))
+	}
+	if _, err := io.ReadFull(c, make([]byte, skip)); err != nil {
+		return fail(err)
+	}
+	c.SetDeadline(time.Time{})
+	return c, nil
+}
+
 func pipe(a, b *net.TCPConn) {
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(a, b); a.CloseWrite(); done <- struct{}{} }()
@@ -282,7 +374,13 @@ func handle(c *net.TCPConn) {
 	var up net.Conn
 	via := "v4"
 	if host != "" && matches(host) {
-		if u, e := dial6(host); e == nil {
+		if socksAddr != "" {
+			if u, e := dialSocks(host); e == nil {
+				up, via = u, "warp"
+			} else {
+				log.Printf("gemini %s: warp failed (%v), using the original destination", host, e)
+			}
+		} else if u, e := dial6(host); e == nil {
 			up, via = u, "v6"
 		} else {
 			log.Printf("gemini %s: ipv6 failed (%v), using the original destination", host, e)
@@ -397,8 +495,9 @@ nft -c -f "$DIR/rules.nft" || { say "the nft rules did not validate. Removing; n
 cat > "$UNITDIR/gemini-v6.service" <<EOF
 [Unit]
 Description=Gemini over IPv6 (transparent TLS proxy)
-After=network-online.target
-
+After=network-online.target${WARP:+ warp-svc.service}
+${WARP:+Wants=warp-svc.service
+}
 [Service]
 ${ADDED:+ExecStartPre=-/sbin/ip -6 addr add $SRC/128 dev $ADDED
 }ExecStart=$DIR/gemini-v6
@@ -409,6 +508,7 @@ Restart=always
 RestartSec=1
 Environment=GV6_LISTEN=0.0.0.0:$PORT
 Environment=GV6_SRC=$SRC
+Environment=GV6_SOCKS=${WARP:+127.0.0.1:$WARP_PORT}
 
 [Install]
 WantedBy=multi-user.target
@@ -440,7 +540,8 @@ systemctl enable --now gemini-v6-refresh.timer >/dev/null 2>&1
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
-    say "OK: proxy running on :$PORT, rules active. IPv6 used: ${SRC:-the server default}"
+    if [ -n "$WARP" ]; then ROUTE="Cloudflare WARP"; else ROUTE="IPv6 ${SRC:-of the server}"; fi
+    say "OK: proxy running on :$PORT, rules active. Google goes out through: $ROUTE"
     say "now try Gemini from a phone connected through this server."
     U=https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh
     say "status:  bash <(curl -Ls $U) --check"

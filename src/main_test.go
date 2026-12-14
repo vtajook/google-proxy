@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/tls"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -50,5 +51,50 @@ func TestMatches(t *testing.T) {
 		if matches(h) != want {
 			t.Errorf("matches(%q) != %v", h, want)
 		}
+	}
+}
+
+// a minimal SOCKS5 server: checks the request names host:443, then echoes
+func TestDialSocks(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 3)
+		io.ReadFull(c, b)
+		c.Write([]byte{5, 0})
+		h := make([]byte, 5)
+		io.ReadFull(c, h)
+		name := make([]byte, int(h[4])+2)
+		io.ReadFull(c, name)
+		if string(name[:len(name)-2]) != "gemini.google.com" || name[len(name)-2] != 1 || name[len(name)-1] != 187 {
+			c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		c.Write([]byte{5, 0, 0, 1, 1, 2, 3, 4, 0, 80})
+		io.Copy(c, c)
+	}()
+	socksAddr = l.Addr().String()
+	defer func() { socksAddr = "" }()
+	c, err := dialSocks("gemini.google.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("hi"))
+	got := make([]byte, 2)
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != "hi" {
+		t.Fatalf("echo: %q %v", got, err)
+	}
+	if _, ok := c.(*net.TCPConn); !ok {
+		t.Fatal("not a TCPConn")
 	}
 }
