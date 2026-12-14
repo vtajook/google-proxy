@@ -35,27 +35,33 @@ func markSocket(network, address string, c syscall.RawConn) error {
 	return serr
 }
 
-// only these services leave through IPv6/WARP; every other Google name (search, Play, YouTube video, the
-// connectivity checks VPN apps use for their ping test) goes out directly, exactly as before.
+// Gemini's page and chat talk to many hosts under google.com / googleapis.com (push, attestation, account,
+// logging); when some of them leave from a blocked address Gemini shows "offline" or "something went wrong", so
+// the whole of these names goes through IPv6/WARP. Heavy or test traffic that never needs it stays direct (below).
 var domains = []string{
-	// Gemini + AI Studio (signaler/waa are the chat's push and attestation hosts)
-	"gemini.google.com", "bard.google.com", "signaler-pa.clients6.google.com", "waa-pa.clients6.google.com",
-	"aistudio.google.com", "alkalimakersuite-pa.clients6.google.com", "generativelanguage.googleapis.com", "ai.google.dev",
-	// Flow / Google Labs
+	"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev",
 	"flow.google.com", "labs.google", "aisandbox-pa.googleapis.com",
-	// YouTube Music
 	"music.youtube.com", "youtubei.googleapis.com",
-	// Spotify
-	"spotify.com"}
+	"spotify.com", "spotifycdn.com",
+	"google.com", "googleapis.com", "googleusercontent.com", "gstatic.com"}
 
-func matches(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, d := range domains {
+// always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads
+var direct = []string{
+	"www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
+	"play.googleapis.com", "dl.google.com", "android.clients.google.com"}
+
+func under(host string, list []string) bool {
+	for _, d := range list {
 		if host == d || strings.HasSuffix(host, "."+d) {
 			return true
 		}
 	}
 	return false
+}
+
+func matches(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return !under(host, direct) && under(host, domains)
 }
 
 // sniOf returns the server_name of a TLS ClientHello record (header included), or "".

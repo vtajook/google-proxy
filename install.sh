@@ -4,7 +4,7 @@
 #   وضعیت:        bash install.sh --check
 #   پاک کردن:     bash install.sh --remove
 # توضیح کامل در README.md
-# gemini-v6 — send ONLY Gemini, Flow, YouTube Music and Spotify over IPv6/WARP; everything else is left exactly as it is.
+# gemini-v6 — send Gemini, Flow, YouTube Music, Spotify (and the Google names Gemini needs) over IPv6/WARP.
 #
 #   bash install.sh              install and start (needs working IPv6 to Gemini)
 #   bash install.sh --check      status
@@ -178,27 +178,33 @@ func markSocket(network, address string, c syscall.RawConn) error {
 	return serr
 }
 
-// only these services leave through IPv6/WARP; every other Google name (search, Play, YouTube video, the
-// connectivity checks VPN apps use for their ping test) goes out directly, exactly as before.
+// Gemini's page and chat talk to many hosts under google.com / googleapis.com (push, attestation, account,
+// logging); when some of them leave from a blocked address Gemini shows "offline" or "something went wrong", so
+// the whole of these names goes through IPv6/WARP. Heavy or test traffic that never needs it stays direct (below).
 var domains = []string{
-	// Gemini + AI Studio (signaler/waa are the chat's push and attestation hosts)
-	"gemini.google.com", "bard.google.com", "signaler-pa.clients6.google.com", "waa-pa.clients6.google.com",
-	"aistudio.google.com", "alkalimakersuite-pa.clients6.google.com", "generativelanguage.googleapis.com", "ai.google.dev",
-	// Flow / Google Labs
+	"gemini.google.com", "bard.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "ai.google.dev",
 	"flow.google.com", "labs.google", "aisandbox-pa.googleapis.com",
-	// YouTube Music
 	"music.youtube.com", "youtubei.googleapis.com",
-	// Spotify
-	"spotify.com"}
+	"spotify.com", "spotifycdn.com",
+	"google.com", "googleapis.com", "googleusercontent.com", "gstatic.com"}
 
-func matches(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, d := range domains {
+// always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads
+var direct = []string{
+	"www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
+	"play.googleapis.com", "dl.google.com", "android.clients.google.com"}
+
+func under(host string, list []string) bool {
+	for _, d := range list {
 		if host == d || strings.HasSuffix(host, "."+d) {
 			return true
 		}
 	}
 	return false
+}
+
+func matches(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return !under(host, direct) && under(host, domains)
 }
 
 // sniOf returns the server_name of a TLS ClientHello record (header included), or "".
@@ -464,8 +470,8 @@ GOEOF
 ( cd "$DIR" && go build -o gemini-v6 . ) || { say "build failed. Removing; nothing was changed."; remove_all; exit 1; }
 
 # Google's own IPv4 ranges (official list); a short built-in fallback keeps the script working offline
-# Google's own address ranges, MINUS Google Cloud customer ranges (cloud.json): servers that customers rent on
-# Google Cloud (tunnels, panels, other VPNs) must never be caught. Fewer addresses = less traffic through the proxy.
+# Google's own address ranges (goog.json, Google Cloud included). Non-TLS or other connections there are relayed
+# untouched to their original destination.
 cat > "$DIR/ranges.py" <<'PYEOF'
 import ipaddress, json, sys, urllib.request
 fam = sys.argv[1]
@@ -477,10 +483,8 @@ try:
     goog = get("goog.json")
 except Exception:
     sys.exit(0)
-try:
-    cloud = get("cloud.json")
-except Exception:
-    cloud = []
+# Google Cloud customer ranges are NOT left out: Spotify and other region-locked services run on Google Cloud.
+cloud = []
 out = []
 for n in goog:
     parts = [n]
