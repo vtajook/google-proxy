@@ -246,9 +246,6 @@ func handle(c *net.TCPConn) {
 	c.SetReadDeadline(time.Time{})
 	host := sniOf(rec)
 
-	if host != "" && !matches(host) {
-		log.Printf("pass %s", host)
-	}
 	var up net.Conn
 	via := "v4"
 	if host != "" && matches(host) {

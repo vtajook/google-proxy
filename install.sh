@@ -389,9 +389,6 @@ func handle(c *net.TCPConn) {
 	c.SetReadDeadline(time.Time{})
 	host := sniOf(rec)
 
-	if host != "" && !matches(host) {
-		log.Printf("pass %s", host)
-	}
 	var up net.Conn
 	via := "v4"
 	if host != "" && matches(host) {
@@ -467,21 +464,42 @@ GOEOF
 ( cd "$DIR" && go build -o gemini-v6 . ) || { say "build failed. Removing; nothing was changed."; remove_all; exit 1; }
 
 # Google's own IPv4 ranges (official list); a short built-in fallback keeps the script working offline
-RANGES=$(curl -fsS -m 20 https://www.gstatic.com/ipranges/goog.json 2>/dev/null | python3 -c '
-import json,sys
+# Google's own address ranges, MINUS Google Cloud customer ranges (cloud.json): servers that customers rent on
+# Google Cloud (tunnels, panels, other VPNs) must never be caught. Fewer addresses = less traffic through the proxy.
+cat > "$DIR/ranges.py" <<'PYEOF'
+import ipaddress, json, sys, urllib.request
+fam = sys.argv[1]
+key = "ipv4Prefix" if fam == "4" else "ipv6Prefix"
+def get(name):
+    with urllib.request.urlopen("https://www.gstatic.com/ipranges/" + name, timeout=20) as r:
+        return [ipaddress.ip_network(p[key]) for p in json.load(r)["prefixes"] if key in p]
 try:
-    d=json.load(sys.stdin)
-    print(", ".join(sorted({p["ipv4Prefix"] for p in d["prefixes"] if "ipv4Prefix" in p})))
+    goog = get("goog.json")
 except Exception:
-    pass')
+    sys.exit(0)
+try:
+    cloud = get("cloud.json")
+except Exception:
+    cloud = []
+out = []
+for n in goog:
+    parts = [n]
+    for c in cloud:
+        nxt = []
+        for x in parts:
+            if c.subnet_of(x) and c != x:
+                nxt.extend(x.address_exclude(c))
+            elif x.subnet_of(c):
+                pass
+            else:
+                nxt.append(x)
+        parts = nxt
+    out.extend(parts)
+print(", ".join(str(n) for n in ipaddress.collapse_addresses(out)))
+PYEOF
+RANGES=$(python3 "$DIR/ranges.py" 4 2>/dev/null)
 [ -n "$RANGES" ] || RANGES="142.250.0.0/15, 172.217.0.0/16, 216.58.192.0/19, 74.125.0.0/16, 173.194.0.0/16, 209.85.128.0/17, 64.233.160.0/19"
-RANGES6=$(curl -fsS -m 20 https://www.gstatic.com/ipranges/goog.json 2>/dev/null | python3 -c '
-import json,sys
-try:
-    d=json.load(sys.stdin)
-    print(", ".join(sorted({p["ipv6Prefix"] for p in d["prefixes"] if "ipv6Prefix" in p})))
-except Exception:
-    pass')
+RANGES6=$(python3 "$DIR/ranges.py" 6 2>/dev/null)
 [ -n "$RANGES6" ] || RANGES6="2001:4860::/32, 2404:6800::/32, 2607:f8b0::/32, 2800:3f0::/32, 2a00:1450::/32, 2c0f:fb50::/32"
 
 IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
