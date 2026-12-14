@@ -1,8 +1,12 @@
 #!/bin/bash
 # پروکسی گوگل: فقط ترافیک رو به گوگل کاربران VPN را از یک آدرس IPv6 سرور بیرون می‌برد.
-#   نصب:          bash install.sh [آدرس-IPv6 | warp]   (بدون آدرس می‌پرسد؛ Enter = IPv6 خود سرور، warp = کلادفلر WARP)
+#   منو:          bash install.sh                      (حالت را می‌پرسد)
+#   WARP همین سرور:            bash install.sh warp
+#   WARP یک سرور دیگر (SSH):   bash install.sh remote root@1.2.3.4[:22]
+#   IPv6 همین سرور:            bash install.sh ipv6
+#   یک آدرس IPv6 دیگر:         bash install.sh ipv6 2001:db8::5
 #   وضعیت:        bash install.sh --check
-#   پاک کردن:     bash install.sh --remove
+#   پاک کردن کامل: bash install.sh --remove
 # توضیح کامل در README.md
 # gemini-v6 — send Gemini, Flow, YouTube Music, Spotify (and the Google names Gemini needs) over IPv6/WARP.
 #
@@ -21,6 +25,9 @@ DIR="${GV6_DIR:-/opt/gemini-v6}"
 UNITDIR="${GV6_UNITDIR:-/etc/systemd/system}"
 PORT=8443
 WARP_PORT=40000
+REMOTE_PORT=40001
+SELF_URL=https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh
+KEY=/root/.ssh/gv6
 
 wcli() { warp-cli --accept-tos "$@"; }
 
@@ -47,6 +54,61 @@ setup_warp() {
 }
 
 say() { printf '%s\n' "$*"; }
+ask() { local a; printf '%s' "$1" >&2; { read -r a </dev/tty; } 2>/dev/null || read -r a; printf '%s' "$a"; }
+
+# WARP of another server, reached through a permanent SSH tunnel: that server's 127.0.0.1:40000 becomes
+# 127.0.0.1:$REMOTE_PORT here. Only the proxy's Google connections use it.
+setup_remote() {
+    local t="$1" rt="$1" rp=22
+    case "$t" in *@*:*) rp="${t##*:}"; rt="${t%:*}";; esac
+    [ -f "$KEY" ] || { mkdir -p /root/.ssh; ssh-keygen -t ed25519 -N "" -q -f "$KEY"; }
+    local o="-i $KEY -p $rp -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+    if ! ssh $o -o BatchMode=yes "$rt" true 2>/dev/null; then
+        say "copying the key to $rt (its password is asked once)..."
+        ssh-copy-id -o StrictHostKeyChecking=accept-new -p "$rp" -i "$KEY.pub" "$rt" </dev/tty || return 1
+    fi
+    if ! ssh $o -o BatchMode=yes "$rt" "ss -ltn | grep -q '127.0.0.1:$WARP_PORT '"; then
+        say "starting WARP on $rt ..."
+        ssh $o -o BatchMode=yes "$rt" "bash -c 'bash <(curl -Ls $SELF_URL) --warp-only'" || return 1
+    fi
+    cat > "$UNITDIR/gv6-remote-warp.service" <<EOF
+[Unit]
+Description=WARP of $rt for gemini-v6 (SSH tunnel)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N $o -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -L 127.0.0.1:$REMOTE_PORT:127.0.0.1:$WARP_PORT $rt
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable gv6-remote-warp >/dev/null 2>&1; systemctl restart gv6-remote-warp
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        ss -ltn | grep -q "127.0.0.1:$REMOTE_PORT " && return 0
+        sleep 2
+    done
+    return 1
+}
+
+remove_remote() {
+    systemctl disable --now gv6-remote-warp >/dev/null 2>&1
+    rm -f "$UNITDIR/gv6-remote-warp.service"
+}
+
+# Gemini reachable through a SOCKS port (IPv4, a few tries: WARP now and then drops a single connect)
+socks_ok() {
+    local v t
+    for t in 1 2 3 4; do
+        v=$(curl -4 -s -m 15 -x "socks5://127.0.0.1:$1" -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
+        case "$v" in 200|302|301) return 0;; esac
+        sleep 2
+    done
+    say "code: $v"
+    return 1
+}
 
 remove_all() {
     systemctl disable --now gemini-v6-refresh.timer >/dev/null 2>&1
@@ -58,21 +120,66 @@ remove_all() {
     # the extra address (if we added one) goes away with the rest
     if [ -f "$DIR/src" ] && [ -f "$DIR/added" ]; then ip -6 addr del "$(cat "$DIR/src")/128" dev "$(cat "$DIR/added")" >/dev/null 2>&1; fi
     rm -rf "$DIR"
+    rm -f "$UNITDIR/gemini-v6.service.d/remote.conf"
     systemctl daemon-reload >/dev/null 2>&1
 }
 
+# ---- no arguments: menu ----
+DIRECT="${GV6_DIRECT:-}"
+if [ $# -eq 0 ] && [ -z "${GV6_SRC:-}" ]; then
+    say "google-proxy: Gemini, Flow, YouTube Music and Spotify leave through:"
+    say "  1) Cloudflare WARP of this server (IPv4)"
+    say "  2) WARP of another server (through SSH)"
+    say "  3) IPv6 of this server"
+    say "  4) another IPv6 address"
+    say "  5) status"
+    say "  6) remove everything (proxy, WARP, tunnel)"
+    case "$(ask 'choose [1-6]: ')" in
+        1) set -- warp ;;
+        2) set -- remote "$(ask 'other server (root@IP or root@IP:port): ')" ;;
+        3) set -- ipv6 ;;
+        4) set -- ipv6 "$(ask 'IPv6 address: ')" ;;
+        5) set -- --check ;;
+        6) set -- --remove ;;
+        *) say "nothing was changed."; exit 1 ;;
+    esac
+    case "$1" in warp|remote|ipv6) [ -z "$DIRECT" ] && DIRECT=$(ask "names that always go direct, comma separated (Enter = none; www.google.com keeps VPN ping tests low): ") ;; esac
+fi
+
 if [ "${1:-}" = "--remove" ]; then
-    [ -f "$DIR/warp" ] && command -v warp-cli >/dev/null && wcli disconnect >/dev/null 2>&1
-    rm -f /etc/systemd/system/warp-svc.service.d/gv6-limits.conf
     remove_all
-    say "removed: Gemini goes out exactly like before"
+    remove_remote
+    rm -rf "$UNITDIR/gemini-v6.service.d"
+    # WARP itself (package, settings) and the warp-plus test, if present
+    command -v warp-cli >/dev/null && wcli disconnect >/dev/null 2>&1
+    apt-get purge -y cloudflare-warp >/dev/null 2>&1
+    rm -rf /etc/systemd/system/warp-svc.service.d /etc/apt/sources.list.d/cloudflare-client.list /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+    systemctl disable --now warp-plus >/dev/null 2>&1; rm -rf /etc/systemd/system/warp-plus.service /opt/warp-plus
+    rm -f "$KEY" "$KEY.pub"
+    systemctl daemon-reload >/dev/null 2>&1
+    say "removed completely (proxy, WARP, SSH tunnel): Google goes out exactly like before"
+    exit 0
+fi
+
+# used by "remote" on the other server: start WARP there and nothing else
+if [ "${1:-}" = "--warp-only" ]; then
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    setup_warp || { say "could not start Cloudflare WARP"; exit 1; }
+    mkdir -p /etc/systemd/system/warp-svc.service.d
+    printf '[Service]\nLimitNOFILE=1048576\n' > /etc/systemd/system/warp-svc.service.d/gv6-limits.conf
+    systemctl daemon-reload; systemctl restart warp-svc; sleep 4; wcli connect >/dev/null 2>&1; sleep 4
+    socks_ok $WARP_PORT || { say "WARP does not reach Gemini"; exit 1; }
+    say "WARP ready: $(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)"
     exit 0
 fi
 
 if [ "${1:-}" = "--check" ]; then
     systemctl is-active gemini-v6.service | sed 's/^/proxy: /'
     nft list table ip gv6 >/dev/null 2>&1 && say "nft rules: present" || say "nft rules: absent"
-    [ -f "$DIR/warp" ] && say "route: Cloudflare WARP (checked daily; last: $(journalctl -u gemini-v6-warpcheck -n 1 -o cat --no-pager 2>/dev/null))" || say "route: IPv6 $(cat "$DIR/src" 2>/dev/null || echo 'of the server')"
+    if [ -f "$DIR/remote" ]; then say "route: WARP of $(cat "$DIR/remote") (tunnel: $(systemctl is-active gv6-remote-warp))"
+    elif [ -f "$DIR/warp" ]; then say "route: Cloudflare WARP of this server (checked daily; last: $(journalctl -u gemini-v6-warpcheck -n 1 -o cat --no-pager 2>/dev/null))"
+    else say "route: IPv6 $(cat "$DIR/src" 2>/dev/null || echo 'of the server')"; fi
+    [ -f "$DIR/direct" ] && say "always direct: $(cat "$DIR/direct")"
     say "gemini connections handled (last hour): $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c -E ' via (v6|warp)')"
     say "failures (last hour):                    $(journalctl -u gemini-v6 --since '-1h' --no-pager 2>/dev/null | grep -c -E '(ipv6|warp) failed')"
     say "from the server itself:  v4=$(curl -4 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)  v6=$(curl -6 -s -m 8 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)"
@@ -83,24 +190,29 @@ fi
 command -v nft >/dev/null || { say "nft is missing"; exit 1; }
 command -v python3 >/dev/null || { say "python3 is missing"; exit 1; }
 
-# which IPv6 do Google-bound connections leave from? argument, GV6_SRC, or ask. Empty = the server's own IPv6.
-SRC="${GV6_SRC:-${1:-}}"
-if [ -z "$SRC" ] && [ -t 0 -o -r /dev/tty ]; then
-    printf "IPv6 address to send Google traffic through (Enter = this server's own IPv6, warp = Cloudflare WARP): "
-    read -r SRC </dev/tty 2>/dev/null || read -r SRC
-fi
+# ---- which route: menu, or arguments ----
+MODE=""; SRC="${GV6_SRC:-}"; TARGET=""
+case "${1:-}" in
+    warp|WARP) MODE=warp ;;
+    remote) MODE=remote; TARGET="${2:-}" ;;
+    ipv6) MODE=ipv6; SRC="${2:-$SRC}" ;;
+    *:*) MODE=ipv6; SRC="$1" ;;          # an IPv6 address on its own (older usage)
+    "") MODE=ipv6 ;;
+    *) say "unknown option: $1"; exit 1 ;;
+esac
+DIRECT=$(printf %s "$DIRECT" | tr -d ' \r\n')
 SRC=$(printf %s "$SRC" | tr -d ' \r\n' | sed 's#/[0-9]*$##')
-ADDED=""; IFACE=""; WARP=""; SRCOPT=""
-if [ "$(printf %s "$SRC" | tr A-Z a-z)" = "warp" ]; then
-    WARP=1; SRC=""
+ADDED=""; IFACE=""; WARP=""; SRCOPT=""; SOCKS_ADDR=""
+if [ "$MODE" = warp ]; then
+    WARP=1; SRC=""; SOCKS_ADDR="127.0.0.1:$WARP_PORT"
     setup_warp || { say "could not start Cloudflare WARP. Nothing was changed."; exit 1; }
-    # WARP now and then drops a single connect: up to 4 tries before giving up
-    for t in 1 2 3 4; do
-        V=$(curl -4 -s -m 15 -x socks5://127.0.0.1:$WARP_PORT -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
-        case "$V" in 200|302|301) break;; esac
-        sleep 2
-    done
-    case "$V" in 200|302|301) ;; *) say "WARP does not reach Gemini (code: $V). Nothing was changed."; exit 1;; esac
+    socks_ok $WARP_PORT || { say "WARP does not reach Gemini. Nothing was changed."; exit 1; }
+elif [ "$MODE" = remote ]; then
+    SRC=""; TARGET=$(printf %s "$TARGET" | tr -d ' \r\n')
+    [[ "$TARGET" == *@* ]] || { say "give the other server as root@IP (or root@IP:port). Nothing was changed."; exit 1; }
+    SOCKS_ADDR="127.0.0.1:$REMOTE_PORT"
+    setup_remote "$TARGET" || { say "could not reach WARP of $TARGET. Nothing was changed."; [ -f "$DIR/remote" ] || remove_remote; exit 1; }
+    socks_ok $REMOTE_PORT || { say "WARP of $TARGET does not reach Gemini. Nothing was changed."; [ -f "$DIR/remote" ] || remove_remote; exit 1; }
 elif [ -n "$SRC" ]; then
     [[ "$SRC" =~ ^[0-9a-fA-F:]+$ && "$SRC" == *:* ]] || { say "that is not an IPv6 address. Nothing was changed."; exit 1; }
     IFACE=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | grep -o 'dev [^ ]*' | head -1 | cut -d" " -f2)
@@ -114,7 +226,7 @@ elif [ -n "$SRC" ]; then
     SRCOPT="--interface $SRC"
 fi
 # the whole idea only works if IPv6 really reaches Gemini (from that address)
-if [ -z "$WARP" ]; then
+if [ "$MODE" = ipv6 ]; then
 V6=$(curl -6 $SRCOPT -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
 case "$V6" in 200|302|301) ;; *)
     [ -n "$ADDED" ] && ip -6 addr del "$SRC/128" dev "$ADDED" >/dev/null 2>&1
@@ -138,6 +250,10 @@ if ss -ltnH "( sport = :$PORT )" 2>/dev/null | grep -q .; then say "port $PORT i
 [ -n "$SRC" ] && echo "$SRC" > "$DIR/src"
 [ -n "$ADDED" ] && echo "$ADDED" > "$DIR/added"
 [ -n "$WARP" ] && echo 1 > "$DIR/warp"
+[ "$MODE" = remote ] && echo "$TARGET" > "$DIR/remote"
+[ -n "$DIRECT" ] && echo "$DIRECT" > "$DIR/direct"
+# switching away from "remote": the tunnel goes
+[ "$MODE" = remote ] || remove_remote
 
 cat > "$DIR/go.mod" <<'GOMODEOF'
 module gv6
@@ -631,7 +747,7 @@ IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
     # WARP mode: the IPv6 of this server is blocked by Google too, and the proxy only sees IPv4. Connections that would go
     # to Google over IPv6 directly (SSH tunnels and xray resolve names themselves and may pick IPv6) are refused, so they
     # retry over IPv4, which the proxy sends through WARP.
-    if [ -n "$WARP" ]; then
+    if [ -n "$SOCKS_ADDR" ]; then
         echo "table ip6 gv6"
         echo "delete table ip6 gv6"
         echo "table ip6 gv6 {"
@@ -669,8 +785,9 @@ nft -c -f "$DIR/rules.nft" || { say "the nft rules did not validate. Everything 
 cat > "$UNITDIR/gemini-v6.service" <<EOF
 [Unit]
 Description=Gemini over IPv6 (transparent TLS proxy)
-After=network-online.target${WARP:+ warp-svc.service}
+After=network-online.target${WARP:+ warp-svc.service}${TARGET:+ gv6-remote-warp.service}
 ${WARP:+Wants=warp-svc.service
+}${TARGET:+Wants=gv6-remote-warp.service
 }
 [Service]
 ${ADDED:+ExecStartPre=-/sbin/ip -6 addr add $SRC/128 dev $ADDED
@@ -683,7 +800,8 @@ LimitNOFILE=1048576
 RestartSec=1
 Environment=GV6_LISTEN=0.0.0.0:$PORT
 Environment=GV6_SRC=$SRC
-Environment=GV6_SOCKS=${WARP:+127.0.0.1:$WARP_PORT}
+Environment=GV6_SOCKS=$SOCKS_ADDR
+Environment=GV6_DIRECT=$DIRECT
 
 [Install]
 WantedBy=multi-user.target
@@ -774,12 +892,10 @@ fi
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
-    if [ -n "$WARP" ]; then ROUTE="Cloudflare WARP"; else ROUTE="IPv6 ${SRC:-of the server}"; fi
+    case "$MODE" in warp) ROUTE="Cloudflare WARP of this server";; remote) ROUTE="WARP of $TARGET";; *) ROUTE="IPv6 ${SRC:-of the server}";; esac
     say "OK: proxy running on :$PORT, rules active. Google goes out through: $ROUTE"
     say "now try Gemini from a phone connected through this server."
-    U=https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh
-    say "status:  bash <(curl -Ls $U) --check"
-    say "undo:    bash <(curl -Ls $U) --remove"
+    say "menu / status / remove:  bash <(curl -Ls $SELF_URL)"
 else
     say "FAILED to start. Undoing; Google keeps working as before."
     journalctl -u gemini-v6 -n 8 --no-pager 2>/dev/null

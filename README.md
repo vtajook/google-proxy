@@ -25,59 +25,42 @@ IPv6 سرور بیرون می‌برد. بقیه‌ی ترافیک دقیقاً 
 
 ## نصب
 
-روی سرور، با کاربر root این دستور را بزن:
+روی سرور با کاربر root بزن؛ یک منو می‌آید:
 
 ```
 bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh)
 ```
 
-اسکریپت می‌پرسد: **«IPv6 address to send Google traffic through»**
-
-- فقط Enter بزن تا از IPv6 خود سرور استفاده کند، یا
-- یک آدرس IPv6 بنویس (مثلاً یکی از آدرس‌هایی که از OVH گرفته‌ای).
-
-اگر آدرس هنوز روی کارت شبکه نباشد، خودش اضافه‌اش می‌کند و بعد از ریبوت هم دوباره اضافه می‌شود.
-قبل از هر تغییری تست می‌کند که گوگل از آن آدرس جواب می‌دهد. اگر جواب نداد، هیچ چیز تغییر نمی‌کند.
-
-بدون سؤال هم می‌شود، با آدرس پشت دستور:
-
 ```
-bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) 2001:db8::5
+1) Cloudflare WARP of this server (IPv4)   ← معمولی‌ترین حالت
+2) WARP of another server (through SSH)    ← وقتی WARP همین سرور را گوگل قبول ندارد (مثلاً سرورهای آلمان)
+3) IPv6 of this server
+4) another IPv6 address
+5) status
+6) remove everything (proxy, WARP, tunnel)
 ```
 
-یا با متغیر:
+بعد می‌پرسد کدام نام‌ها همیشه مستقیم بروند. `www.google.com` را بنویس تا تست پینگ برنامه‌های VPN (مثل NPV) پایین بماند؛
+Enter یعنی هیچ.
 
-```
-GV6_SRC=2001:db8::5 bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh)
-```
-
-اگر آدرس را عوض کنی، همان دستور نصب را دوباره بزن. روی نسخه‌ی قبلی بازنویسی می‌کند.
-
-## وقتی IPv6 سرور هم بسته است: کلادفلر WARP
-
-گاهی گوگل IPv6 سرور را هم قبول نمی‌کند و جمینای پیغام «در کشور شما پشتیبانی نمی‌شود» می‌دهد (حتی با اینکه
-`curl` کد 200 می‌گیرد). در این حالت ترافیک گوگل را از **Cloudflare WARP** بیرون بفرست:
+بدون منو هم می‌شود:
 
 ```
 bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) warp
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) remote root@1.2.3.4
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) remote root@1.2.3.4:2222
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) ipv6
+bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) ipv6 2001:db8::5
 ```
 
-یا موقع سؤال نصب، به جای آدرس بنویس `warp`.
+برای نام‌های مستقیم بدون منو: `GV6_DIRECT=www.google.com` را جلوی دستور بگذار.
 
-اسکریپت خودش WARP را نصب می‌کند و آن را در حالت پروکسی (SOCKS5 روی `127.0.0.1:40000`) روشن می‌کند. فقط
-ترافیک گوگلِ کاربران از WARP می‌رود. مسیر بقیه‌ی ترافیک و خود سرور هیچ تغییری نمی‌کند و SSH قطع نمی‌شود.
-اگر WARP به جمینای نرسد، هیچ چیز تغییر نمی‌کند.
-در این حالت اتصال مستقیم IPv6 به گوگل (مثلاً از تونل SSH یا xray که خودشان آدرس را پیدا می‌کنند) رد می‌شود
-تا برنامه‌ها با IPv4 دوباره وصل شوند و از WARP بروند. بقیه‌ی ترافیک IPv6 دست نمی‌خورد.
+### حالت «WARP یک سرور دیگر»
 
-هر ۲۴ ساعت یک بار خودش چک می‌کند که گوگل هنوز آدرس WARP را قبول می‌کند. اگر نکرد، WARP را از نو ثبت می‌کند
-تا آدرس تازه بگیرد (تا ۵ بار). نتیجه‌ی آخرین چک در `--check` دیده می‌شود، یا با:
-
-```
-journalctl -u gemini-v6-warpcheck --no-pager | tail -5
-```
-
-برای برگشت به IPv6، همان دستور نصب را بدون `warp` بزن.
+یک تونل SSH دائمی به آن سرور ساخته می‌شود و فقط ترافیک جمینای/فلو/یوتیوب موزیک/اسپاتیفای از WARP آن سرور بیرون می‌رود.
+بار اول رمز root آن سرور یک بار پرسیده می‌شود (بعد با کلید کار می‌کند). اگر WARP روی آن سرور نباشد، خودش نصبش می‌کند.
+WARP هر کشوری از نزدیک‌ترین دیتاسنتر کلادفلر بیرون می‌رود؛ گوگل WARP بعضی شهرها (مثل فرانکفورت) را برای چت جمینای
+قبول ندارد ولی مثلاً استانبول را دارد.
 
 ## بررسی وضعیت
 
@@ -101,7 +84,8 @@ journalctl -u gemini-v6 --since '-5min' --no-pager | tail -30
 bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) --remove
 ```
 
-پروکسی، قاعده‌های nft، سرویس‌ها و آدرس IPv6 اضافه‌شده را برمی‌دارد و ترافیک گوگل مثل قبل از نصب می‌رود.
+همه چیز را برمی‌دارد: پروکسی، قاعده‌های nft، سرویس‌ها، آدرس IPv6 اضافه‌شده، خود برنامه‌ی WARP، تونل SSH و کلیدش.
+ترافیک گوگل دقیقاً مثل قبل از نصب می‌رود. (از منو هم گزینه‌ی 6 همین کار را می‌کند.)
 
 ## چطور کار می‌کند
 
