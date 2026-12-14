@@ -21,7 +21,7 @@ IPv6 سرور بیرون می‌برد. بقیه‌ی ترافیک دقیقاً 
 - اسپاتیفای
 
 مستقیم و مثل قبل می‌روند: ویدیوی یوتیوب (`googlevideo`)، دانلودهای Play Store، تست پینگ برنامه‌های VPN
-(`www.gstatic.com`، `connectivitycheck.gstatic.com`) و همه‌ی سایت‌های دیگر.
+(`www.google.com`، `www.gstatic.com`، `connectivitycheck.gstatic.com`) و همه‌ی سایت‌های دیگر.
 
 ## نصب
 
@@ -40,8 +40,8 @@ bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/inst
 6) remove everything (proxy, WARP, tunnel)
 ```
 
-بعد می‌پرسد کدام نام‌ها همیشه مستقیم بروند. `www.google.com` را بنویس تا تست پینگ برنامه‌های VPN (مثل NPV) پایین بماند؛
-Enter یعنی هیچ.
+بعد می‌پرسد چه نام‌های دیگری همیشه مستقیم بروند (Enter یعنی هیچ). `www.google.com` و آدرس‌های تست پینگ برنامه‌های VPN
+(مثل NPV و v2rayNG) خودشان همیشه مستقیم می‌روند تا پینگ پایین بماند.
 
 بدون منو هم می‌شود:
 

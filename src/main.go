@@ -48,7 +48,7 @@ var domains = []string{
 
 // always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads
 var direct = []string{
-	"www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
+	"www.google.com", "www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
 	"play.googleapis.com", "dl.google.com", "android.clients.google.com"}
 
 func under(host string, list []string) bool {

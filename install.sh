@@ -143,7 +143,7 @@ if [ $# -eq 0 ] && [ -z "${GV6_SRC:-}" ]; then
         6) set -- --remove ;;
         *) say "nothing was changed."; exit 1 ;;
     esac
-    case "$1" in warp|remote|ipv6) [ -z "$DIRECT" ] && DIRECT=$(ask "names that always go direct, comma separated (Enter = none; www.google.com keeps VPN ping tests low): ") ;; esac
+    case "$1" in warp|remote|ipv6) [ -z "$DIRECT" ] && DIRECT=$(ask "extra names that always go direct, comma separated (Enter = none): ") ;; esac
 fi
 
 if [ "${1:-}" = "--remove" ]; then
@@ -312,7 +312,7 @@ var domains = []string{
 
 // always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads
 var direct = []string{
-	"www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
+	"www.google.com", "www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
 	"play.googleapis.com", "dl.google.com", "android.clients.google.com"}
 
 func under(host string, list []string) bool {

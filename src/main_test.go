@@ -47,7 +47,7 @@ func TestSNI(t *testing.T) {
 
 func TestMatches(t *testing.T) {
 	for h, want := range map[string]bool{"gemini.google.com": true, "GEMINI.google.com.": true, "x.gemini.google.com": true,
-		"generativelanguage.googleapis.com": true, "flow.google.com": true, "labs.google": true, "www.labs.google": true, "aisandbox-pa.googleapis.com": true, "waa-pa.clients6.google.com": true, "music.youtube.com": true, "open.spotify.com": true, "www.google.com": true, "signaler-pa.clients6.google.com": true, "accounts.google.com": true, "www.gstatic.com": false, "connectivitycheck.gstatic.com": false, "play.googleapis.com": false, "fonts.gstatic.com": true, "spclient.wg.spotify.com": true, "notgoogle.com": false, "googlevideo.com": false, "rr1---sn-abc.googlevideo.com": false, "youtube.com": false} {
+		"generativelanguage.googleapis.com": true, "flow.google.com": true, "labs.google": true, "www.labs.google": true, "aisandbox-pa.googleapis.com": true, "waa-pa.clients6.google.com": true, "music.youtube.com": true, "open.spotify.com": true, "www.google.com": false, "signaler-pa.clients6.google.com": true, "accounts.google.com": true, "www.gstatic.com": false, "connectivitycheck.gstatic.com": false, "play.googleapis.com": false, "fonts.gstatic.com": true, "spclient.wg.spotify.com": true, "notgoogle.com": false, "googlevideo.com": false, "rr1---sn-abc.googlevideo.com": false, "youtube.com": false} {
 		if matches(h) != want {
 			t.Errorf("matches(%q) != %v", h, want)
 		}
