@@ -158,6 +158,33 @@ func dial6(host string) (net.Conn, error) {
 	return nil, last
 }
 
+// dialWarp4 reaches host over WARP's IPv4: first the address the client was going to, then the host's other IPv4
+// addresses; every address gets a second try, since WARP now and then drops a single connect.
+func dialWarp4(host, dst string) (net.Conn, error) {
+	first, _, _ := net.SplitHostPort(dst)
+	cands := []string{first}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	if ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host); err == nil {
+		for _, ip := range ips {
+			if s := ip.String(); s != first && len(cands) < 4 {
+				cands = append(cands, s)
+			}
+		}
+	}
+	cancel()
+	var last error = errors.New("no IPv4 address")
+	for _, ip := range cands {
+		for try := 0; try < 2; try++ {
+			c, err := dialSocks(ip)
+			if err == nil {
+				return c, nil
+			}
+			last = fmt.Errorf("%s: %v", ip, err)
+		}
+	}
+	return nil, last
+}
+
 // dialSocks opens host:443 through the SOCKS5 proxy at socksAddr. An IPv4 address is passed as such, so WARP
 // leaves over IPv4: when given a name, WARP resolves it itself and usually leaves over IPv6, and Google places many
 // WARP IPv6 addresses in countries where Gemini is "not supported".
@@ -265,11 +292,11 @@ func handle(c *net.TCPConn) {
 		if socksAddr != "" {
 			// first over IPv4 (the address the client itself was going to); if WARP cannot reach that, let WARP
 			// resolve the name and pick the route itself; only if both fail, the original destination
-			ip, _, _ := net.SplitHostPort(dst)
-			if u, e := dialSocks(ip); e == nil {
+			if u, e := dialWarp4(host, dst); e == nil {
 				up, via = u, "warp"
 			} else if u, e2 := dialSocks(host); e2 == nil {
 				up, via = u, "warp(name)"
+				log.Printf("gemini %s: warp ipv4 failed (%v)", host, e)
 			} else {
 				log.Printf("gemini %s: warp failed (%v; %v), using the original destination", host, e, e2)
 			}
