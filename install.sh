@@ -850,6 +850,9 @@ ok1() {
     P=\$(curl -4 -sL -m 25 -x socks5://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\\n%{http_code}' https://gemini.google.com/?hl=en)
     case "\$(printf %s "\$P" | tail -n1)" in 200) ;; *) return 1;; esac
     printf %s "\$P" | LC_ALL=C grep -a -qi "supported in your country" && return 1
+    # Google's "unusual traffic" block (/sorry page, HTTP 429) shows on www.google.com before anywhere else
+    S=\$(curl -4 -s -m 20 -x socks5://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o /dev/null -w '%{http_code} %{redirect_url}' "https://www.google.com/search?q=weather&hl=en")
+    case "\$S" in 429*|*/sorry/*) echo "google shows its unusual-traffic page to this WARP address"; return 1;; esac
     return 0
 }
 ss -ltn | grep -q "127.0.0.1:$WARP_PORT " || { w connect >/dev/null 2>&1; sleep 8; }
@@ -881,8 +884,10 @@ cat > "$UNITDIR/gemini-v6-warpcheck.timer" <<EOF
 Description=daily WARP address check for gemini-v6
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=24h
+# first check 15 minutes after install/boot, then every day (a missed day is caught up after boot)
+OnActiveSec=15min
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=1h
 Persistent=true
 
 [Install]
