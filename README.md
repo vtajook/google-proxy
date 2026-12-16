@@ -36,9 +36,14 @@ bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/inst
 2) WARP of another server (through SSH)    ← وقتی WARP همین سرور را گوگل قبول ندارد (مثلاً سرورهای آلمان)
 3) IPv6 of this server
 4) another IPv6 address
-5) status
-6) remove everything (proxy, WARP, tunnel)
+5) new WARP IP now                         ← اگر گوگل آی‌پی WARP را بست (پیغام «پشتیبانی نمی‌شود» یا «ترافیک غیرعادی»)
+6) status
+7) remove everything (proxy, WARP, tunnel)
 ```
+
+گزینه‌ی ۵ همان لحظه WARP را دوباره ثبت‌نام می‌کند تا آی‌پی تازه بگیرد و تا ۵ بار امتحان می‌کند تا آی‌پی‌ای بیاید که گوگل
+قبولش دارد. در حالت «WARP یک سرور دیگر»، آی‌پی WARP همان سرور دیگر عوض می‌شود. بدون منو:
+`bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/install.sh) --new-ip`
 
 بعد می‌پرسد چه نام‌های دیگری همیشه مستقیم بروند (Enter یعنی هیچ). `www.gstatic.com` (تست پینگ v2rayNG) خودش همیشه مستقیم
 می‌رود. `www.google.com` را مستقیم **نکن**: ورود به جمینای از آن رد می‌شود و اگر از آدرس دیگری برود، گوگل صفحه‌ی
@@ -86,7 +91,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/inst
 ```
 
 همه چیز را برمی‌دارد: پروکسی، قاعده‌های nft، سرویس‌ها، آدرس IPv6 اضافه‌شده، خود برنامه‌ی WARP، تونل SSH و کلیدش.
-ترافیک گوگل دقیقاً مثل قبل از نصب می‌رود. (از منو هم گزینه‌ی 6 همین کار را می‌کند.)
+ترافیک گوگل دقیقاً مثل قبل از نصب می‌رود. (از منو هم گزینه‌ی 7 همین کار را می‌کند.)
 
 ## چطور کار می‌کند
 

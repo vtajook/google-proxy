@@ -5,6 +5,7 @@
 #   WARP یک سرور دیگر (SSH):   bash install.sh remote root@1.2.3.4[:22]
 #   IPv6 همین سرور:            bash install.sh ipv6
 #   یک آدرس IPv6 دیگر:         bash install.sh ipv6 2001:db8::5
+#   آی‌پی جدید WARP:  bash install.sh --new-ip
 #   وضعیت:        bash install.sh --check
 #   پاک کردن کامل: bash install.sh --remove
 # توضیح کامل در README.md
@@ -93,6 +94,19 @@ EOF
     return 1
 }
 
+warp_good() {
+    local P S t
+    for t in 1 2 3; do
+        P=$(curl -4 -sL -m 25 -x "socks5://127.0.0.1:$1" -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\n%{http_code}' "https://gemini.google.com/?hl=en")
+        if [ "$(printf %s "$P" | tail -n1)" = 200 ] && ! printf %s "$P" | LC_ALL=C grep -a -qi "supported in your country"; then
+            S=$(curl -4 -s -m 20 -x "socks5://127.0.0.1:$1" -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o /dev/null -w '%{http_code} %{redirect_url}' "https://www.google.com/search?q=weather&hl=en")
+            case "$S" in 429*|*/sorry/*) ;; *) return 0;; esac
+        fi
+        sleep 3
+    done
+    return 1
+}
+
 remove_remote() {
     systemctl disable --now gv6-remote-warp >/dev/null 2>&1
     rm -f "$UNITDIR/gv6-remote-warp.service"
@@ -132,15 +146,17 @@ if [ $# -eq 0 ] && [ -z "${GV6_SRC:-}" ]; then
     say "  2) WARP of another server (through SSH)"
     say "  3) IPv6 of this server"
     say "  4) another IPv6 address"
-    say "  5) status"
-    say "  6) remove everything (proxy, WARP, tunnel)"
-    case "$(ask 'choose [1-6]: ')" in
+    say "  5) new WARP IP now"
+    say "  6) status"
+    say "  7) remove everything (proxy, WARP, tunnel)"
+    case "$(ask 'choose [1-7]: ')" in
         1) set -- warp ;;
         2) set -- remote "$(ask 'other server (root@IP or root@IP:port): ')" ;;
         3) set -- ipv6 ;;
         4) set -- ipv6 "$(ask 'IPv6 address: ')" ;;
-        5) set -- --check ;;
-        6) set -- --remove ;;
+        5) set -- --new-ip ;;
+        6) set -- --check ;;
+        7) set -- --remove ;;
         *) say "nothing was changed."; exit 1 ;;
     esac
     case "$1" in warp|remote|ipv6) [ -z "$DIRECT" ] && DIRECT=$(ask "extra names that always go direct, comma separated (Enter = none): ") ;; esac
@@ -159,6 +175,35 @@ if [ "${1:-}" = "--remove" ]; then
     systemctl daemon-reload >/dev/null 2>&1
     say "removed completely (proxy, WARP, SSH tunnel): Google goes out exactly like before"
     exit 0
+fi
+
+# a fresh WARP address, now. With "remote", the WARP of the other server is the one that changes.
+if [ "${1:-}" = "--new-ip" ]; then
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    if [ -f "$DIR/remote" ]; then
+        t=$(cat "$DIR/remote"); rt="$t"; rp=22
+        case "$t" in *@*:*) rp="${t##*:}"; rt="${t%:*}";; esac
+        say "getting a new WARP address on $rt ..."
+        ssh -i "$KEY" -p "$rp" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "$rt" "bash -c 'bash <(curl -Ls $SELF_URL) --new-ip'"
+        exit $?
+    fi
+    command -v warp-cli >/dev/null || { say "WARP is not installed on this server"; exit 1; }
+    old=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)
+    for try in 1 2 3 4 5; do
+        wcli disconnect >/dev/null 2>&1; wcli registration delete >/dev/null 2>&1; sleep 2
+        wcli registration new >/dev/null 2>&1 || wcli register >/dev/null 2>&1
+        wcli mode proxy >/dev/null 2>&1 || wcli set-mode proxy >/dev/null 2>&1
+        wcli proxy port $WARP_PORT >/dev/null 2>&1 || wcli set-proxy-port $WARP_PORT >/dev/null 2>&1
+        wcli connect >/dev/null 2>&1; sleep 8
+        ip=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)
+        if warp_good $WARP_PORT; then
+            say "new WARP address: ${ip:-?} (was ${old:-?}) - Google accepts it"
+            exit 0
+        fi
+        say "try $try: ${ip:-no address} is not accepted by Google, trying another..."
+    done
+    say "Google did not accept 5 new WARP addresses; WARP now: ${ip:-?}"
+    exit 1
 fi
 
 # used by "remote" on the other server: start WARP there and nothing else
