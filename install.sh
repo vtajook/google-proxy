@@ -246,6 +246,9 @@ case "${1:-}" in
     *) say "unknown option: $1"; exit 1 ;;
 esac
 DIRECT=$(printf %s "$DIRECT" | tr -d ' \r\n')
+# IPv6 route: YouTube treats a server's own IPv6 as a bot ("this action is not allowed" on search), and the YouTube
+# app shares its API host with YouTube Music, so the YouTube API stays on the server's IPv4 in this mode
+[ "$MODE" = ipv6 ] && DIRECT="${DIRECT:+$DIRECT,}youtubei.googleapis.com,youtube.googleapis.com"
 SRC=$(printf %s "$SRC" | tr -d ' \r\n' | sed 's#/[0-9]*$##')
 ADDED=""; IFACE=""; WARP=""; SRCOPT=""; SOCKS_ADDR=""
 if [ "$MODE" = warp ]; then
