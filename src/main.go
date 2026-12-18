@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -23,6 +24,9 @@ var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
 // socksAddr: when set (Cloudflare WARP in proxy mode, e.g. 127.0.0.1:40000), Google names go out through
 // this SOCKS5 proxy instead of IPv6. Used when Google blocks both the IPv4 and the IPv6 of the server.
 var socksAddr = os.Getenv("GV6_SOCKS")
+
+// warpV6: WARP leaves over its IPv6 (names are handed to WARP) instead of IPv4
+var warpV6 = os.Getenv("GV6_WARP_V6") == "1"
 
 // every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
 // server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
@@ -338,7 +342,17 @@ func handle(c *net.TCPConn) {
 	var up net.Conn
 	via := "v4"
 	if host != "" && matches(host) {
-		if socksAddr != "" {
+		if socksAddr != "" && warpV6 {
+			// WARP IPv6 route: give WARP the name, it leaves over its IPv6; IPv4 only if that fails
+			if u, e := dialSocks(host); e == nil {
+				up, via = u, "warp"
+			} else if u, e2 := dialWarp4(host, dst); e2 == nil {
+				up, via = u, "warp(v4)"
+				log.Printf("gemini %s: warp ipv6 failed (%v)", host, e)
+			} else {
+				log.Printf("gemini %s: warp failed (%v; %v), using the original destination", host, e, e2)
+			}
+		} else if socksAddr != "" {
 			// first over IPv4 (the address the client itself was going to); if WARP cannot reach that, let WARP
 			// resolve the name and pick the route itself; only if both fail, the original destination
 			if u, e := dialWarp4(host, dst); e == nil {
@@ -387,7 +401,40 @@ func raiseFileLimit() {
 	}
 }
 
+// probe: "gemini-v6 probe 4|6 URL" fetches URL straight from this server over IPv4 or IPv6, past the proxy's own
+// redirect rules (its sockets carry the proxy mark), and prints "CODE REDIRECT-TARGET [UNSUPPORTED]".
+func probe(fam, url string) {
+	d := &net.Dialer{Timeout: 10 * time.Second, Control: markSocket}
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp"+fam, addr)
+	}, TLSHandshakeTimeout: 10 * time.Second}
+	cl := &http.Client{Transport: tr, Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
+	resp, err := cl.Do(req)
+	if err != nil {
+		fmt.Println("000 -")
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		loc = "-"
+	}
+	flag := ""
+	if strings.Contains(strings.ToLower(string(body)), "supported in your country") {
+		flag = " UNSUPPORTED"
+	}
+	fmt.Printf("%d %s%s\n", resp.StatusCode, loc, flag)
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "probe" {
+		probe(os.Args[2], os.Args[3])
+		return
+	}
 	addr := os.Getenv("GV6_LISTEN")
 	if addr == "" {
 		addr = "0.0.0.0:8443"

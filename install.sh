@@ -149,7 +149,9 @@ if [ $# -eq 0 ] && [ -z "${GV6_SRC:-}" ]; then
     say "  5) new WARP IP now"
     say "  6) status"
     say "  7) remove everything (proxy, WARP, tunnel)"
-    case "$(ask 'choose [1-7]: ')" in
+    say "  8) Cloudflare WARP of this server (IPv6)"
+    say "  9) test: which route does Google accept? (server IPv4/IPv6, WARP IPv4/IPv6)"
+    case "$(ask 'choose [1-9]: ')" in
         1) set -- warp ;;
         2) set -- remote "$(ask 'other server (root@IP or root@IP:port): ')" ;;
         3) set -- ipv6 ;;
@@ -157,9 +159,11 @@ if [ $# -eq 0 ] && [ -z "${GV6_SRC:-}" ]; then
         5) set -- --new-ip ;;
         6) set -- --check ;;
         7) set -- --remove ;;
+        8) set -- warp6 ;;
+        9) set -- --test ;;
         *) say "nothing was changed."; exit 1 ;;
     esac
-    case "$1" in warp|remote|ipv6) [ -z "$DIRECT" ] && DIRECT=$(ask "extra names that always go direct, comma separated (Enter = none): ") ;; esac
+    case "$1" in warp|warp6|remote|ipv6) [ -z "$DIRECT" ] && DIRECT=$(ask "extra names that always go direct, comma separated (Enter = none): ") ;; esac
 fi
 
 if [ "${1:-}" = "--remove" ]; then
@@ -174,6 +178,50 @@ if [ "${1:-}" = "--remove" ]; then
     rm -f "$KEY" "$KEY.pub"
     systemctl daemon-reload >/dev/null 2>&1
     say "removed completely (proxy, WARP, SSH tunnel): Google goes out exactly like before"
+    exit 0
+fi
+
+# --test: every route this server has, against Gemini and Google search
+verdict() { # "CODE REDIRECT [UNSUPPORTED]" of gemini, of search -> words
+    local g="$1" q="$2" a b
+    case "$g" in 000*) a="no connection";; *UNSUPPORTED*) a="NOT SUPPORTED";; 200*) a="OK";; 429*|*/sorry/*) a="BLOCKED (unusual traffic)";; 403*) a="BLOCKED (403)";; *) a="code ${g%% *}";; esac
+    case "$q" in 000*) b="no connection";; 429*|*/sorry/*) b="BLOCKED (unusual traffic)";; 200*) b="OK";; 403*) b="BLOCKED (403)";; *) b="code ${q%% *}";; esac
+    printf '%-26s %-26s' "$a" "$b"
+}
+cprobe() { # curl version of probe: $1 = curl options, $2 = url
+    local f c
+    f=$(mktemp); c=$(curl $1 -s -m 20 -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o "$f" -w '%{http_code} %{redirect_url}' "$2")
+    [ -z "${c#* }" ] && c="${c% *} -"
+    LC_ALL=C grep -a -qi "supported in your country" "$f" && c="$c UNSUPPORTED"
+    rm -f "$f"; printf '%s' "$c"
+}
+if [ "${1:-}" = "--test" ]; then
+    GU="https://gemini.google.com/?hl=en"; SU="https://www.google.com/search?q=weather&hl=en"
+    say "testing (about a minute)..."
+    printf '%-14s %-40s %-26s %-26s\n' "route" "address" "gemini" "google search"
+    for fam in 4 6; do
+        ip=$(curl -$fam -s -m 8 https://api64.ipify.org)
+        if [ -z "$ip" ]; then printf '%-14s %-40s %s\n' "server IPv$fam" "-" "no IPv$fam internet"; continue; fi
+        if [ -x "$DIR/gemini-v6" ]; then g=$("$DIR/gemini-v6" probe $fam "$GU"); q=$("$DIR/gemini-v6" probe $fam "$SU")
+        else g=$(cprobe "-$fam" "$GU"); q=$(cprobe "-$fam" "$SU"); fi
+        printf '%-14s %-40s %s\n' "server IPv$fam" "$ip" "$(verdict "$g" "$q")"
+    done
+    if ss -ltn | grep -q "127.0.0.1:$WARP_PORT "; then
+        T=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$WARP_PORT https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(colo|loc)=' | cut -d= -f2 | tr '\n' '/' | sed 's#/$##')
+        ip=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)
+        printf '%-14s %-40s %s\n' "WARP IPv4" "${ip:-?} ($T)" "$(verdict "$(cprobe "-4 -x socks5://127.0.0.1:$WARP_PORT" "$GU")" "$(cprobe "-4 -x socks5://127.0.0.1:$WARP_PORT" "$SU")")"
+        ip=$(curl -s -m 10 -x socks5h://127.0.0.1:$WARP_PORT https://api6.ipify.org)
+        if [ -n "$ip" ]; then
+            printf '%-14s %-40s %s\n' "WARP IPv6" "$ip" "$(verdict "$(cprobe "-x socks5h://127.0.0.1:$WARP_PORT" "$GU")" "$(cprobe "-x socks5h://127.0.0.1:$WARP_PORT" "$SU")")"
+        else printf '%-14s %-40s %s\n' "WARP IPv6" "-" "WARP gives no IPv6 here"; fi
+    else
+        printf '%-14s %-40s %s\n' "WARP" "-" "WARP is not running on this server (option 1 or 8 installs it)"
+    fi
+    if [ -f "$DIR/remote" ] && ss -ltn | grep -q "127.0.0.1:$REMOTE_PORT "; then
+        ip=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$REMOTE_PORT https://api.ipify.org)
+        printf '%-14s %-40s %s\n' "remote WARP" "${ip:-?} ($(cat "$DIR/remote"))" "$(verdict "$(cprobe "-4 -x socks5://127.0.0.1:$REMOTE_PORT" "$GU")" "$(cprobe "-4 -x socks5://127.0.0.1:$REMOTE_PORT" "$SU")")"
+    fi
+    say "OK on both = Gemini works through that route. 'NOT SUPPORTED' = Google puts that address in a country without Gemini."
     exit 0
 fi
 
@@ -239,6 +287,7 @@ command -v python3 >/dev/null || { say "python3 is missing"; exit 1; }
 MODE=""; SRC="${GV6_SRC:-}"; TARGET=""
 case "${1:-}" in
     warp|WARP) MODE=warp ;;
+    warp6|WARP6) MODE=warp6 ;;
     remote) MODE=remote; TARGET="${2:-}" ;;
     ipv6) MODE=ipv6; SRC="${2:-$SRC}" ;;
     *:*) MODE=ipv6; SRC="$1" ;;          # an IPv6 address on its own (older usage)
@@ -251,10 +300,18 @@ DIRECT=$(printf %s "$DIRECT" | tr -d ' \r\n')
 [ "$MODE" = ipv6 ] && DIRECT="${DIRECT:+$DIRECT,}youtubei.googleapis.com,youtube.googleapis.com"
 SRC=$(printf %s "$SRC" | tr -d ' \r\n' | sed 's#/[0-9]*$##')
 ADDED=""; IFACE=""; WARP=""; SRCOPT=""; SOCKS_ADDR=""
-if [ "$MODE" = warp ]; then
+WARP_V6=""
+if [ "$MODE" = warp ] || [ "$MODE" = warp6 ]; then
     WARP=1; SRC=""; SOCKS_ADDR="127.0.0.1:$WARP_PORT"
     setup_warp || { say "could not start Cloudflare WARP. Nothing was changed."; exit 1; }
-    socks_ok $WARP_PORT || { say "WARP does not reach Gemini. Nothing was changed."; exit 1; }
+    if [ "$MODE" = warp6 ]; then
+        WARP_V6=1
+        W6=$(curl -s -m 15 -x socks5h://127.0.0.1:$WARP_PORT https://api6.ipify.org)
+        [ -n "$W6" ] || { say "WARP gives no IPv6 on this server. Use option 1. Nothing was changed."; exit 1; }
+        say "WARP IPv6: $W6"
+    else
+        socks_ok $WARP_PORT || { say "WARP does not reach Gemini. Nothing was changed."; exit 1; }
+    fi
 elif [ "$MODE" = remote ]; then
     SRC=""; TARGET=$(printf %s "$TARGET" | tr -d ' \r\n')
     [[ "$TARGET" == *@* ]] || { say "give the other server as root@IP (or root@IP:port). Nothing was changed."; exit 1; }
@@ -306,6 +363,7 @@ if ss -ltnH "( sport = :$PORT )" 2>/dev/null | grep -q .; then say "port $PORT i
 [ -n "$SRC" ] && echo "$SRC" > "$DIR/src"
 [ -n "$ADDED" ] && echo "$ADDED" > "$DIR/added"
 [ -n "$WARP" ] && echo 1 > "$DIR/warp"
+[ -n "$WARP_V6" ] && echo 1 > "$DIR/warp6"
 [ "$MODE" = remote ] && echo "$TARGET" > "$DIR/remote"
 [ -n "$DIRECT" ] && echo "$DIRECT" > "$DIR/direct"
 # switching away from "remote": the tunnel goes
@@ -330,6 +388,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -343,6 +402,9 @@ var srcV6 = net.ParseIP(os.Getenv("GV6_SRC"))
 // socksAddr: when set (Cloudflare WARP in proxy mode, e.g. 127.0.0.1:40000), Google names go out through
 // this SOCKS5 proxy instead of IPv6. Used when Google blocks both the IPv4 and the IPv6 of the server.
 var socksAddr = os.Getenv("GV6_SOCKS")
+
+// warpV6: WARP leaves over its IPv6 (names are handed to WARP) instead of IPv4
+var warpV6 = os.Getenv("GV6_WARP_V6") == "1"
 
 // every connection the proxy itself opens carries this mark, so the nft rules for traffic that starts on this
 // server (v2ray, SSH users) never redirect the proxy's own connections back into the proxy
@@ -658,7 +720,17 @@ func handle(c *net.TCPConn) {
 	var up net.Conn
 	via := "v4"
 	if host != "" && matches(host) {
-		if socksAddr != "" {
+		if socksAddr != "" && warpV6 {
+			// WARP IPv6 route: give WARP the name, it leaves over its IPv6; IPv4 only if that fails
+			if u, e := dialSocks(host); e == nil {
+				up, via = u, "warp"
+			} else if u, e2 := dialWarp4(host, dst); e2 == nil {
+				up, via = u, "warp(v4)"
+				log.Printf("gemini %s: warp ipv6 failed (%v)", host, e)
+			} else {
+				log.Printf("gemini %s: warp failed (%v; %v), using the original destination", host, e, e2)
+			}
+		} else if socksAddr != "" {
 			// first over IPv4 (the address the client itself was going to); if WARP cannot reach that, let WARP
 			// resolve the name and pick the route itself; only if both fail, the original destination
 			if u, e := dialWarp4(host, dst); e == nil {
@@ -707,7 +779,40 @@ func raiseFileLimit() {
 	}
 }
 
+// probe: "gemini-v6 probe 4|6 URL" fetches URL straight from this server over IPv4 or IPv6, past the proxy's own
+// redirect rules (its sockets carry the proxy mark), and prints "CODE REDIRECT-TARGET [UNSUPPORTED]".
+func probe(fam, url string) {
+	d := &net.Dialer{Timeout: 10 * time.Second, Control: markSocket}
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return d.DialContext(ctx, "tcp"+fam, addr)
+	}, TLSHandshakeTimeout: 10 * time.Second}
+	cl := &http.Client{Transport: tr, Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("GET", url, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
+	resp, err := cl.Do(req)
+	if err != nil {
+		fmt.Println("000 -")
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		loc = "-"
+	}
+	flag := ""
+	if strings.Contains(strings.ToLower(string(body)), "supported in your country") {
+		flag = " UNSUPPORTED"
+	}
+	fmt.Printf("%d %s%s\n", resp.StatusCode, loc, flag)
+}
+
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "probe" {
+		probe(os.Args[2], os.Args[3])
+		return
+	}
 	addr := os.Getenv("GV6_LISTEN")
 	if addr == "" {
 		addr = "0.0.0.0:8443"
@@ -811,11 +916,11 @@ IFS_LIST='"vl*" "ppp*" "vc*" "tun*" "wg*"'
         echo "table ip6 gv6 {"
         echo "    set g6 { type ipv6_addr; flags interval; elements = { $RANGES6 } }"
         echo "    chain out { type filter hook output priority filter; policy accept;"
-        echo "        ip6 daddr @g6 tcp dport 443 reject with tcp reset"
+        echo "        meta mark != 0x6767 ip6 daddr @g6 tcp dport 443 reject with tcp reset"
         echo "        ip6 daddr @g6 udp dport 443 reject"
         echo "    }"
         echo "    chain fwd6 { type filter hook forward priority filter; policy accept;"
-        echo "        ip6 daddr @g6 tcp dport 443 reject with tcp reset"
+        echo "        meta mark != 0x6767 ip6 daddr @g6 tcp dport 443 reject with tcp reset"
         echo "        ip6 daddr @g6 udp dport 443 reject"
         echo "    }"
         echo "}"
@@ -859,6 +964,7 @@ RestartSec=1
 Environment=GV6_LISTEN=0.0.0.0:$PORT
 Environment=GV6_SRC=$SRC
 Environment=GV6_SOCKS=$SOCKS_ADDR
+Environment=GV6_WARP_V6=$WARP_V6
 Environment=GV6_DIRECT=$DIRECT
 
 [Install]
@@ -898,16 +1004,17 @@ if [ "$(cat "$LIM" 2>/dev/null)" != "$(printf '[Service]\nLimitNOFILE=1048576')"
     printf '[Service]\nLimitNOFILE=1048576\n' > "$LIM"
     systemctl daemon-reload; systemctl restart warp-svc; sleep 4; wcli connect >/dev/null 2>&1; sleep 4
 fi
+if [ -n "$WARP_V6" ]; then CK=""; CX=socks5h; else CK="-4"; CX=socks5; fi
 cat > "$DIR/warpcheck.sh" <<WCEOF
 #!/bin/bash
 w() { warp-cli --accept-tos "\$@"; }
 ok() { for t in 1 2 3; do ok1 && return 0; sleep 3; done; return 1; }
 ok1() {
-    P=\$(curl -4 -sL -m 25 -x socks5://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\\n%{http_code}' https://gemini.google.com/?hl=en)
+    P=\$(curl $CK -sL -m 25 -x $CX://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\\n%{http_code}' https://gemini.google.com/?hl=en)
     case "\$(printf %s "\$P" | tail -n1)" in 200) ;; *) return 1;; esac
     printf %s "\$P" | LC_ALL=C grep -a -qi "supported in your country" && return 1
     # Google's "unusual traffic" block (/sorry page, HTTP 429) shows on www.google.com before anywhere else
-    S=\$(curl -4 -s -m 20 -x socks5://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o /dev/null -w '%{http_code} %{redirect_url}' "https://www.google.com/search?q=weather&hl=en")
+    S=\$(curl $CK -s -m 20 -x $CX://127.0.0.1:$WARP_PORT -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o /dev/null -w '%{http_code} %{redirect_url}' "https://www.google.com/search?q=weather&hl=en")
     case "\$S" in 429*|*/sorry/*) echo "google shows its unusual-traffic page to this WARP address"; return 1;; esac
     return 0
 }
@@ -955,7 +1062,7 @@ fi
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
-    case "$MODE" in warp) ROUTE="Cloudflare WARP of this server";; remote) ROUTE="WARP of $TARGET";; *) ROUTE="IPv6 ${SRC:-of the server}";; esac
+    case "$MODE" in warp) ROUTE="Cloudflare WARP of this server";; warp6) ROUTE="Cloudflare WARP of this server, over its IPv6";; remote) ROUTE="WARP of $TARGET";; *) ROUTE="IPv6 ${SRC:-of the server}";; esac
     say "OK: proxy running on :$PORT, rules active. Google goes out through: $ROUTE"
     say "now try Gemini from a phone connected through this server."
     say "menu / status / remove:  bash <(curl -Ls $SELF_URL)"

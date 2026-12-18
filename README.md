@@ -39,7 +39,13 @@ bash <(curl -Ls https://raw.githubusercontent.com/vtajook/google-proxy/main/inst
 5) new WARP IP now                         ← اگر گوگل آی‌پی WARP را بست (پیغام «پشتیبانی نمی‌شود» یا «ترافیک غیرعادی»)
 6) status
 7) remove everything (proxy, WARP, tunnel)
+8) Cloudflare WARP of this server (IPv6)    ← WARP از IPv6 خودش بیرون می‌رود (آدرس دیگر، گاهی گوگل این یکی را قبول دارد)
+9) test                                    ← نشان می‌دهد گوگل کدام مسیر را قبول دارد
 ```
+
+گزینه‌ی ۹ (تست) برای هر مسیری که سرور دارد — IPv4 و IPv6 خود سرور، IPv4 و IPv6 WARP، و WARP سرور دیگر — آدرس را نشان می‌دهد
+و اینکه جمینای «OK» است یا «NOT SUPPORTED» و جستجوی گوگل «OK» است یا «BLOCKED». مسیری که در هر دو OK است را نصب کن.
+بدون منو: `... install.sh) --test` و برای WARP از IPv6: `... install.sh) warp6`.
 
 گزینه‌ی ۵ همان لحظه WARP را دوباره ثبت‌نام می‌کند تا آی‌پی تازه بگیرد و تا ۵ بار امتحان می‌کند تا آی‌پی‌ای بیاید که گوگل
 قبولش دارد. در حالت «WARP یک سرور دیگر»، آی‌پی WARP همان سرور دیگر عوض می‌شود. بدون منو:
