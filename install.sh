@@ -95,11 +95,12 @@ EOF
 }
 
 warp_good() {
-    local P S t
+    local P S t o="-4" x=socks5
+    [ "${2:-}" = 6 ] && { o=""; x=socks5h; }
     for t in 1 2 3; do
-        P=$(curl -4 -sL -m 25 -x "socks5://127.0.0.1:$1" -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\n%{http_code}' "https://gemini.google.com/?hl=en")
+        P=$(curl $o -sL -m 25 -x "$x://127.0.0.1:$1" -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -w '\n%{http_code}' "https://gemini.google.com/?hl=en")
         if [ "$(printf %s "$P" | tail -n1)" = 200 ] && ! printf %s "$P" | LC_ALL=C grep -a -qi "supported in your country"; then
-            S=$(curl -4 -s -m 20 -x "socks5://127.0.0.1:$1" -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o /dev/null -w '%{http_code} %{redirect_url}' "https://www.google.com/search?q=weather&hl=en")
+            S=$(curl $o -s -m 20 -x "$x://127.0.0.1:$1" -A "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile" -o /dev/null -w '%{http_code} %{redirect_url}' "https://www.google.com/search?q=weather&hl=en")
             case "$S" in 429*|*/sorry/*) ;; *) return 0;; esac
         fi
         sleep 3
@@ -236,22 +237,26 @@ if [ "${1:-}" = "--new-ip" ]; then
         exit $?
     fi
     command -v warp-cli >/dev/null || { say "WARP is not installed on this server"; exit 1; }
-    old=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)
+    # which WARP address is in use: IPv6 (option 8) or IPv4 (option 1)
+    if [ -f "$DIR/warp6" ]; then F=6; IPQ="-x socks5h://127.0.0.1:$WARP_PORT https://api6.ipify.org"; FAM=IPv6
+    else F=4; IPQ="-4 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org"; FAM=IPv4; fi
+    old=$(curl -s -m 10 $IPQ)
     for try in 1 2 3 4 5; do
         wcli disconnect >/dev/null 2>&1; wcli registration delete >/dev/null 2>&1; sleep 2
         wcli registration new >/dev/null 2>&1 || wcli register >/dev/null 2>&1
         wcli mode proxy >/dev/null 2>&1 || wcli set-mode proxy >/dev/null 2>&1
         wcli proxy port $WARP_PORT >/dev/null 2>&1 || wcli set-proxy-port $WARP_PORT >/dev/null 2>&1
         wcli connect >/dev/null 2>&1; sleep 8
-        ip=$(curl -4 -s -m 10 -x socks5://127.0.0.1:$WARP_PORT https://api.ipify.org)
-        if warp_good $WARP_PORT; then
-            say "new WARP address: ${ip:-?} (was ${old:-?}) - Google accepts it"
+        ip=$(curl -s -m 10 $IPQ)
+        if [ -n "$ip" ] && [ "$ip" = "$old" ] && [ $try -lt 5 ]; then say "try $try: WARP gave the same $FAM address again, trying again..."; continue; fi
+        if [ -n "$ip" ] && warp_good $WARP_PORT $F; then
+            say "new WARP $FAM address: $ip (was ${old:-?}) - Google accepts it"
             exit 0
         fi
-        if [ -z "$ip" ]; then say "try $try: WARP got no IPv4 address this time, trying again..."
+        if [ -z "$ip" ]; then say "try $try: WARP got no $FAM address this time, trying again..."
         else say "try $try: Google does not accept $ip, trying another..."; fi
     done
-    say "Google did not accept 5 new WARP addresses; WARP now: ${ip:-?}"
+    say "no better WARP $FAM address after 5 tries; WARP now: ${ip:-?} (was ${old:-?})"
     exit 1
 fi
 
