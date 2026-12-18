@@ -2,7 +2,7 @@
 # پروکسی گوگل: فقط ترافیک رو به گوگل کاربران VPN را از یک آدرس IPv6 سرور بیرون می‌برد.
 #   منو:          bash install.sh                      (حالت را می‌پرسد)
 #   WARP همین سرور:            bash install.sh warp
-#   WARP یک سرور دیگر (SSH):   bash install.sh remote root@1.2.3.4[:22] [6]   (6 = WARP آن سرور از IPv6 برود)
+#   WARP یک سرور دیگر (SSH):   bash install.sh remote root@1.2.3.4[:22] [6|s]   (6 = WARP آن سرور از IPv6، s = خود آن سرور بدون WARP)
 #   IPv6 همین سرور:            bash install.sh ipv6
 #   یک آدرس IPv6 دیگر:         bash install.sh ipv6 2001:db8::5
 #   آی‌پی جدید WARP:  bash install.sh --new-ip
@@ -60,7 +60,7 @@ ask() { local a; printf '%s' "$1" >&2; { read -r a </dev/tty; } 2>/dev/null || r
 # WARP of another server, reached through a permanent SSH tunnel: that server's 127.0.0.1:40000 becomes
 # 127.0.0.1:$REMOTE_PORT here. Only the proxy's Google connections use it.
 setup_remote() {
-    local t="$1" rt="$1" rp=22
+    local t="$1" rt="$1" rp=22 kind="${2:-warp}"
     case "$t" in *@*:*) rp="${t##*:}"; rt="${t%:*}";; esac
     [ -f "$KEY" ] || { mkdir -p /root/.ssh; ssh-keygen -t ed25519 -N "" -q -f "$KEY"; }
     local o="-i $KEY -p $rp -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
@@ -68,17 +68,20 @@ setup_remote() {
         say "copying the key to $rt (its password is asked once)..."
         ssh-copy-id -o StrictHostKeyChecking=accept-new -p "$rp" -i "$KEY.pub" "$rt" </dev/tty || return 1
     fi
-    if ! ssh $o -o BatchMode=yes "$rt" "ss -ltn | grep -q '127.0.0.1:$WARP_PORT '"; then
+    local fwd="-L 127.0.0.1:$REMOTE_PORT:127.0.0.1:$WARP_PORT" desc="WARP of $rt"
+    # "self": the other server opens the connections itself (its own IPv6, else IPv4): an SSH SOCKS tunnel
+    [ "$kind" = self ] && { fwd="-D 127.0.0.1:$REMOTE_PORT"; desc="own internet of $rt"; }
+    if [ "$kind" != self ] && ! ssh $o -o BatchMode=yes "$rt" "ss -ltn | grep -q '127.0.0.1:$WARP_PORT '"; then
         say "starting WARP on $rt ..."
         ssh $o -o BatchMode=yes "$rt" "bash -c 'bash <(curl -Ls $SELF_URL) --warp-only'" || return 1
     fi
     cat > "$UNITDIR/gv6-remote-warp.service" <<EOF
 [Unit]
-Description=WARP of $rt for gemini-v6 (SSH tunnel)
+Description=$desc for gemini-v6 (SSH tunnel)
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/ssh -N $o -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -L 127.0.0.1:$REMOTE_PORT:127.0.0.1:$WARP_PORT $rt
+ExecStart=/usr/bin/ssh -N $o -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes $fwd $rt
 Restart=always
 RestartSec=3
 
@@ -154,7 +157,7 @@ if [ $# -eq 0 ] && [ -z "${GV6_SRC:-}" ]; then
     say "  9) test: which route does Google accept? (server IPv4/IPv6, WARP IPv4/IPv6)"
     case "$(ask 'choose [1-9]: ')" in
         1) set -- warp ;;
-        2) RT_=$(ask 'other server (root@IP or root@IP:port): '); RF_=$(ask "use that server's WARP over IPv4 or IPv6? [4/6] (Enter = 4): "); set -- remote "$RT_" "${RF_:-4}" ;;
+        2) RT_=$(ask 'other server (root@IP or root@IP:port): '); RF_=$(ask "on that server use: 4 = its WARP IPv4, 6 = its WARP IPv6, s = the server itself (its own IPv6/IPv4) [4/6/s] (Enter = 4): "); set -- remote "$RT_" "${RF_:-4}" ;;
         3) set -- ipv6 ;;
         4) set -- ipv6 "$(ask 'IPv6 address: ')" ;;
         5) set -- --new-ip ;;
@@ -229,6 +232,7 @@ fi
 # a fresh WARP address, now. With "remote", the WARP of the other server is the one that changes.
 if [ "${1:-}" = "--new-ip" ]; then
     [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    [ -f "$DIR/remote-self" ] && { say "this server uses the other server's own internet, not WARP: there is no WARP address to change"; exit 1; }
     if [ -f "$DIR/remote" ]; then
         t=$(cat "$DIR/remote"); rt="$t"; rp=22
         case "$t" in *@*:*) rp="${t##*:}"; rt="${t%:*}";; esac
@@ -276,7 +280,8 @@ fi
 if [ "${1:-}" = "--check" ]; then
     systemctl is-active gemini-v6.service | sed 's/^/proxy: /'
     nft list table ip gv6 >/dev/null 2>&1 && say "nft rules: present" || say "nft rules: absent"
-    if [ -f "$DIR/remote" ]; then say "route: WARP of $(cat "$DIR/remote") (tunnel: $(systemctl is-active gv6-remote-warp))"
+    if [ -f "$DIR/remote-self" ]; then say "route: $(cat "$DIR/remote") itself, its own internet (tunnel: $(systemctl is-active gv6-remote-warp))"
+    elif [ -f "$DIR/remote" ]; then say "route: WARP of $(cat "$DIR/remote")$([ -f "$DIR/warp6" ] && echo ', over its IPv6') (tunnel: $(systemctl is-active gv6-remote-warp))"
     elif [ -f "$DIR/warp" ]; then say "route: Cloudflare WARP of this server (checked daily; last: $(journalctl -u gemini-v6-warpcheck -n 1 -o cat --no-pager 2>/dev/null))"
     else say "route: IPv6 $(cat "$DIR/src" 2>/dev/null || echo 'of the server')"; fi
     [ -f "$DIR/direct" ] && say "always direct: $(cat "$DIR/direct")"
@@ -291,11 +296,11 @@ command -v nft >/dev/null || { say "nft is missing"; exit 1; }
 command -v python3 >/dev/null || { say "python3 is missing"; exit 1; }
 
 # ---- which route: menu, or arguments ----
-MODE=""; SRC="${GV6_SRC:-}"; TARGET=""; REMOTE_V6=""
+MODE=""; SRC="${GV6_SRC:-}"; TARGET=""; REMOTE_V6=""; REMOTE_KIND=warp
 case "${1:-}" in
     warp|WARP) MODE=warp ;;
     warp6|WARP6) MODE=warp6 ;;
-    remote) MODE=remote; TARGET="${2:-}"; [ "${3:-}" = 6 ] && REMOTE_V6=1 ;;
+    remote) MODE=remote; TARGET="${2:-}"; REMOTE_KIND=warp; [ "${3:-}" = 6 ] && REMOTE_V6=1; case "${3:-}" in s|S|self) REMOTE_KIND=self;; esac ;;
     ipv6) MODE=ipv6; SRC="${2:-$SRC}" ;;
     *:*) MODE=ipv6; SRC="$1" ;;          # an IPv6 address on its own (older usage)
     "") MODE=ipv6 ;;
@@ -323,8 +328,14 @@ elif [ "$MODE" = remote ]; then
     SRC=""; TARGET=$(printf %s "$TARGET" | tr -d ' \r\n')
     [[ "$TARGET" == *@* ]] || { say "give the other server as root@IP (or root@IP:port). Nothing was changed."; exit 1; }
     SOCKS_ADDR="127.0.0.1:$REMOTE_PORT"
-    setup_remote "$TARGET" || { say "could not reach WARP of $TARGET. Nothing was changed."; [ -f "$DIR/remote" ] || remove_remote; exit 1; }
-    if [ -n "$REMOTE_V6" ]; then
+    setup_remote "$TARGET" "$REMOTE_KIND" || { say "could not reach $TARGET. Nothing was changed."; [ -f "$DIR/remote" ] || remove_remote; exit 1; }
+    if [ "$REMOTE_KIND" = self ]; then
+        # names go to the other server, which connects the way it would itself (its IPv6 first)
+        WARP_V6=1
+        RIP=$(curl -s -m 15 -x socks5h://127.0.0.1:$REMOTE_PORT https://api64.ipify.org)
+        [ -n "$RIP" ] || { say "the tunnel to $TARGET does not work (is TCP forwarding allowed in its sshd?). Nothing was changed."; [ -f "$DIR/remote" ] || remove_remote; exit 1; }
+        say "Google traffic leaves from $TARGET as: $RIP"
+    elif [ -n "$REMOTE_V6" ]; then
         WARP_V6=1
         W6=$(curl -s -m 15 -x socks5h://127.0.0.1:$REMOTE_PORT https://api6.ipify.org)
         [ -n "$W6" ] || { say "WARP of $TARGET gives no IPv6. Use IPv4 (4). Nothing was changed."; [ -f "$DIR/remote" ] || remove_remote; exit 1; }
@@ -379,6 +390,7 @@ if ss -ltnH "( sport = :$PORT )" 2>/dev/null | grep -q .; then say "port $PORT i
 [ -n "$WARP" ] && echo 1 > "$DIR/warp"
 [ -n "$WARP_V6" ] && echo 1 > "$DIR/warp6"
 [ "$MODE" = remote ] && echo "$TARGET" > "$DIR/remote"
+[ "$REMOTE_KIND" = self ] && [ "$MODE" = remote ] && echo 1 > "$DIR/remote-self"
 [ -n "$DIRECT" ] && echo "$DIRECT" > "$DIR/direct"
 # switching away from "remote": the tunnel goes
 [ "$MODE" = remote ] || remove_remote
@@ -1075,7 +1087,7 @@ fi
 sleep 3
 
 if systemctl is-active --quiet gemini-v6.service && nft list table ip gv6 >/dev/null 2>&1; then
-    case "$MODE" in warp) ROUTE="Cloudflare WARP of this server";; warp6) ROUTE="Cloudflare WARP of this server, over its IPv6";; remote) ROUTE="WARP of $TARGET${REMOTE_V6:+, over its IPv6}";; *) ROUTE="IPv6 ${SRC:-of the server}";; esac
+    case "$MODE" in warp) ROUTE="Cloudflare WARP of this server";; warp6) ROUTE="Cloudflare WARP of this server, over its IPv6";; remote) if [ "$REMOTE_KIND" = self ]; then ROUTE="$TARGET itself (its own internet)"; else ROUTE="WARP of $TARGET${REMOTE_V6:+, over its IPv6}"; fi;; *) ROUTE="IPv6 ${SRC:-of the server}";; esac
     say "OK: proxy running on :$PORT, rules active. Google goes out through: $ROUTE"
     say "now try Gemini from a phone connected through this server."
     say "menu / status / remove:  bash <(curl -Ls $SELF_URL)"
