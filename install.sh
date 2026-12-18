@@ -275,6 +275,11 @@ if [ "$MODE" = ipv6 ]; then
 V6=$(curl -6 $SRCOPT -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
 case "$V6" in 200|302|301) ;; *)
     [ -n "$ADDED" ] && ip -6 addr del "$SRC/128" dev "$ADDED" >/dev/null 2>&1
+    if [ "$V6" = 000 ]; then
+        say "this server has no working IPv6 internet (no IPv6 connection to Google at all)."
+        ip -6 route show default 2>/dev/null | grep -q . || say "there is no IPv6 default route: the provider's IPv6 gateway is not set up on this server."
+        say "use option 1 (WARP) instead. Nothing was changed."; exit 1
+    fi
     say "IPv6 ${SRC:-of this server} does not reach Gemini (code: $V6). Nothing was changed."; exit 1;; esac
 fi
 
