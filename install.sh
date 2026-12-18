@@ -272,8 +272,11 @@ elif [ -n "$SRC" ]; then
 fi
 # the whole idea only works if IPv6 really reaches Gemini (from that address)
 if [ "$MODE" = ipv6 ]; then
+# an earlier WARP install on this server blocks IPv6 to Google (table ip6 gv6): lift it for the test
+HAD6=""; nft list table ip6 gv6 >/dev/null 2>&1 && { HAD6=1; nft delete table ip6 gv6; }
 V6=$(curl -6 $SRCOPT -s -m 10 -o /dev/null -w '%{http_code}' https://gemini.google.com/app)
 case "$V6" in 200|302|301) ;; *)
+    [ -n "$HAD6" ] && [ -f "$DIR/rules.nft" ] && nft -f "$DIR/rules.nft" 2>/dev/null
     [ -n "$ADDED" ] && ip -6 addr del "$SRC/128" dev "$ADDED" >/dev/null 2>&1
     if [ "$V6" = 000 ]; then
         say "this server has no working IPv6 internet (no IPv6 connection to Google at all)."
