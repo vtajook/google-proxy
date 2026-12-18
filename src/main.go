@@ -50,12 +50,11 @@ var domains = []string{
 	"spotify.com", "spotifycdn.com",
 	"google.com", "googleapis.com", "googleusercontent.com", "gstatic.com"}
 
-// always direct: ping/connectivity tests of VPN apps and Android, and Play Store downloads.
-// NOT www.google.com: Gemini's sign-in and "unusual traffic" checks run there, and when it leaves from another
-// address than gemini.google.com Google shows the /sorry page ("IP: A != B").
-var direct = []string{
-	"www.gstatic.com", "connectivitycheck.gstatic.com", "clients1.google.com", "clients3.google.com",
-	"play.googleapis.com", "dl.google.com", "android.clients.google.com"}
+// Names that always go direct: none by default. Browsers reuse one HTTPS connection for every Google name its
+// certificate covers (connection coalescing): a direct connection to e.g. www.gstatic.com was reused for
+// gemini.google.com, so Gemini left from the server's own (blocked) address and showed "not supported in your
+// country" although every gemini.google.com connection went through WARP. GV6_DIRECT adds names per server.
+var direct = []string{}
 
 func under(host string, list []string) bool {
 	for _, d := range list {
