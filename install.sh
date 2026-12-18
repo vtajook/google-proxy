@@ -248,7 +248,8 @@ if [ "${1:-}" = "--new-ip" ]; then
             say "new WARP address: ${ip:-?} (was ${old:-?}) - Google accepts it"
             exit 0
         fi
-        say "try $try: ${ip:-no address} is not accepted by Google, trying another..."
+        if [ -z "$ip" ]; then say "try $try: WARP got no IPv4 address this time, trying again..."
+        else say "try $try: Google does not accept $ip, trying another..."; fi
     done
     say "Google did not accept 5 new WARP addresses; WARP now: ${ip:-?}"
     exit 1
